@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: commutecircle
+      POSTGRES_USER: commutecircle
+      POSTGRES_PASSWORD: commutecircle
+    ports:
+      - "5432:5432"
+    volumes:
+      - commutecircle-db:/var/lib/postgresql/data
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      DATABASE_URL: postgresql+psycopg://commutecircle:commutecircle@db:5432/commutecircle
+      JWT_SECRET: ${JWT_SECRET:-replace-this-in-production}
+      CORS_ORIGINS: http://localhost:5173
+      APP_ENV: ${APP_ENV:-development}
+      SMS_PROVIDER: ${SMS_PROVIDER:-console}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      PRIVATE_UPLOAD_DIR: /app/backend/private_uploads
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+    volumes:
+      - ./backend/private_uploads:/app/backend/private_uploads
+
+volumes:
+  commutecircle-db:
