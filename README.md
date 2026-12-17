@@ -80,7 +80,7 @@ CommuteCircle is a verified workplace ride-sharing MVP implemented as a React/Ty
 ## Features
 
 - User registration and JWT login
-- Phone-first signup verification by SMS OTP; optional email OTP verification
+- Phone-first signup with India +91 mobile number and SMS OTP; email is optional
 - Commuter profiles and workplace selection
 - Workplace verification submission and administrator review
 - Vehicle management
@@ -111,6 +111,7 @@ Backend:
 
 ```powershell
 py -m pip install -r backend/requirements.txt
+Copy-Item .env.example .env
 py -m uvicorn backend.app.main:app --reload --port 8000
 ```
 
@@ -122,9 +123,9 @@ npm run dev:full
 
 The development app is available at `http://localhost:5173`.
 
-Signup requires an international phone number (E.164 format, such as `+14155552671`). In local development, the API returns the OTP on-screen for easy testing. Configure Twilio to send SMS codes outside development. Email OTP is optional; configure SMTP to send email codes.
+Signup uses a 10-digit Indian mobile number with the +91 country code and requires SMS OTP verification before account creation. Passwords must be at least 8 characters and include an uppercase letter, a lowercase letter, and a special character. Email is optional; email OTP verification is also optional when an email is provided. In local development, the API returns the OTP on-screen for easy testing. Configure Twilio to send SMS codes outside development and SMTP to send email codes.
 
-Copy `.env.example` to `.env` to configure the API. Set `SMS_PROVIDER=twilio` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` for production SMS. Set the SMTP variables to enable optional email OTP. Never use development OTP mode or the example JWT secret in production.
+The backend loads `.env` automatically from the repository root. To send real signup SMS, set `SMS_PROVIDER=twilio`, `TWILIO_ACCOUNT_SID`, and `TWILIO_FROM_NUMBER` in your local `.env`. For authentication, provide either `TWILIO_AUTH_TOKEN` or both `TWILIO_API_KEY_SID` and `TWILIO_API_KEY_SECRET`; API-key authentication still requires the Account SID. For a Twilio trial account, the destination phone may need to be verified in Twilio first. Restart the API after changing `.env`. Keep `.env` private and never commit or share credentials. Set the SMTP variables to enable optional email OTP. Never use the example JWT secret in production.
 
 Driver onboarding: register the vehicle, upload a driving licence (PDF/JPG/PNG, maximum 5 MB), and wait for an administrator to approve it. Licence files are stored privately and are only served to authenticated administrators.
 

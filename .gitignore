@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 *.db
+.env
+.env.*
+!.env.example
 __pycache__/
 .pytest_cache/
 backend/private_uploads/

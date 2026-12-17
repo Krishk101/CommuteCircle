@@ -5,7 +5,7 @@ type Page = "home" | "find" | "offer" | "dashboard" | "profile" | "admin";
 type User = {
   id: number;
   name: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   phone_verified: boolean;
   email_verified: boolean;
@@ -78,8 +78,13 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authStep, setAuthStep] = useState<"details" | "otp">("details");
   const [otpChallenge, setOtpChallenge] = useState<{ challenge_id: number; dev_code?: string } | null>(null);
+  const [signupName, setSignupName] = useState("");
+  const [signupPhone, setSignupPhone] = useState("");
+  const [signupEmail, setSignupEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [signupCode, setSignupCode] = useState("");
+  const [verifiedSignupPhone, setVerifiedSignupPhone] = useState("");
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: NoticeTone } | null>(null);
@@ -87,6 +92,11 @@ function App() {
   const setMessage = useCallback((text: string, tone: NoticeTone = "success") => {
     setNotice({ text, tone });
   }, []);
+  const validSignupPhone = /^[6-9]\d{9}$/.test(signupPhone);
+  const validSignupPassword = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,128}$/.test(authPassword);
+  const validSignupEmail = !signupEmail || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(signupEmail);
+  const signupReady = signupName.trim().length >= 2 && validSignupPhone && validSignupPassword
+    && validSignupEmail && verifiedSignupPhone === signupPhone;
 
   useEffect(() => {
     if (localStorage.getItem(tokenKey)) {
@@ -103,20 +113,6 @@ function App() {
     setAuthError("");
     setAuthLoading(true);
     try {
-      if (authMode === "register") {
-        const body = await api("/auth/register", {
-          method: "POST",
-          body: JSON.stringify({
-            name: form.get("name"),
-            email: form.get("email"),
-            phone: form.get("phone"),
-            password: form.get("password"),
-          }),
-        });
-        setOtpChallenge(body);
-        setAuthStep("otp");
-        return;
-      }
       const body = await api("/auth/login", {
         method: "POST",
         body: JSON.stringify({
@@ -135,36 +131,109 @@ function App() {
     }
   }
 
-  async function verifySignup(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!otpChallenge) return;
-    const form = new FormData(event.currentTarget);
+  async function sendSignupCode() {
+    if (!validSignupPhone) return;
+    setAuthError("");
+    setAuthLoading(true);
     try {
-      const body = await api("/auth/verify-phone", {
+      const body = await api("/auth/signup-otp", {
         method: "POST",
-        body: JSON.stringify({ challenge_id: otpChallenge.challenge_id, code: form.get("code") }),
+        body: JSON.stringify({ phone: signupPhone }),
       });
-      localStorage.setItem(tokenKey, body.access_token);
-      setUser(body.user);
-      setAuthOpen(false);
-      setAuthStep("details");
-      setMessage("Phone verified. Your account is ready; workplace verification is required to book rides.");
+      setOtpChallenge(body);
+      setSignupCode("");
+      setVerifiedSignupPhone("");
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : "Verification failed");
+      setAuthError(error instanceof Error ? error.message : "Could not send verification code");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function verifySignup() {
+    if (!otpChallenge) return;
+    setAuthError("");
+    setAuthLoading(true);
+    try {
+      await api("/auth/verify-phone", {
+        method: "POST",
+        body: JSON.stringify({ challenge_id: otpChallenge.challenge_id, code: signupCode }),
+      });
+      setVerifiedSignupPhone(signupPhone);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Phone verification failed");
+    } finally {
+      setAuthLoading(false);
     }
   }
 
   async function resendSignupCode() {
     if (!otpChallenge) return;
+    setAuthError("");
+    setAuthLoading(true);
     try {
       setOtpChallenge(await api("/auth/resend-phone", {
         method: "POST",
         body: JSON.stringify({ challenge_id: otpChallenge.challenge_id }),
       }));
-      setAuthError("");
+      setSignupCode("");
+      setVerifiedSignupPhone("");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not resend code");
+    } finally {
+      setAuthLoading(false);
     }
+  }
+
+  async function createAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!otpChallenge || !signupReady) return;
+    setAuthError("");
+    setAuthLoading(true);
+    try {
+      const body = await api("/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          challenge_id: otpChallenge.challenge_id,
+          name: signupName,
+          email: signupEmail || null,
+          phone: signupPhone,
+          password: authPassword,
+        }),
+      });
+      localStorage.setItem(tokenKey, body.access_token);
+      setUser(body.user);
+      setAuthOpen(false);
+      setOtpChallenge(null);
+      setSignupName("");
+      setSignupPhone("");
+      setSignupEmail("");
+      setAuthPassword("");
+      setSignupCode("");
+      setVerifiedSignupPhone("");
+      setMessage("Account created. Welcome to CommuteCircle.");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not create account");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  function resetSignup() {
+    setOtpChallenge(null);
+    setSignupName("");
+    setSignupPhone("");
+    setSignupEmail("");
+    setAuthPassword("");
+    setSignupCode("");
+    setVerifiedSignupPhone("");
+  }
+
+  function openAuth(mode: "login" | "register") {
+    resetSignup();
+    setAuthMode(mode);
+    setAuthError("");
+    setAuthOpen(true);
   }
 
   function logout() {
@@ -206,7 +275,7 @@ function App() {
               {user.role === "admin" && <button onClick={() => navigate("admin")} className="rounded-lg px-3 py-2 text-left hover:bg-[#f1f6f2] hover:text-[#14764e] md:text-center">Admin</button>}
               <button onClick={logout} className="mt-1 rounded-xl border border-[#dce6df] px-4 py-2 text-left text-[#31443a] hover:bg-[#f1f6f2] md:ml-1 md:mt-0 md:text-center">Log out</button>
             </>}
-            {!user && <button onClick={() => { setAuthMode("login"); setAuthStep("details"); setAuthError(""); setAuthOpen(true); setMobileMenuOpen(false); }} className="mt-1 rounded-xl bg-[#173b2b] px-5 py-2.5 text-white shadow-sm hover:bg-[#20513a] md:ml-2 md:mt-0">Sign in</button>}
+            {!user && <button onClick={() => { openAuth("login"); setMobileMenuOpen(false); }} className="mt-1 rounded-xl bg-[#173b2b] px-5 py-2.5 text-white shadow-sm hover:bg-[#20513a] md:ml-2 md:mt-0">Sign in</button>}
           </div>
         </nav>
       </header>
@@ -225,32 +294,62 @@ function App() {
       {page === "admin" && <Admin setMessage={setMessage} />}
 
       {authOpen && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 px-4 py-8">
-          <form onSubmit={authMode === "register" && authStep === "otp" ? verifySignup : authenticate} className="w-full max-w-md rounded-3xl bg-white p-8 shadow-2xl">
+        <div className="fixed inset-0 z-50 grid items-start overflow-y-auto bg-slate-950/60 px-4 py-4 sm:place-items-center sm:py-8">
+          <form onSubmit={authMode === "register" ? createAccount : authenticate} className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl sm:p-8">
             <div className="mb-6 flex items-center justify-between">
-              <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">CommuteCircle</p><h2 className="mt-2 text-2xl font-bold">{authStep === "otp" ? "Verify your phone" : authMode === "login" ? "Welcome back" : "Create your account"}</h2></div>
-              <button type="button" onClick={() => setAuthOpen(false)} className="text-slate-400">Close</button>
+              <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">CommuteCircle</p><h2 className="mt-2 text-2xl font-bold">{authMode === "login" ? "Welcome back" : "Create your account"}</h2></div>
+              <button type="button" onClick={() => { setAuthOpen(false); resetSignup(); }} className="text-slate-400">Close</button>
             </div>
             {authError && <p role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{authError}</p>}
-            {authStep === "otp" ? <>
-              <p className="text-sm leading-6 text-slate-600">Enter the 6-digit code sent to your phone. The code expires in 5 minutes.</p>
-              {otpChallenge?.dev_code && <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">Local development code: <strong>{otpChallenge.dev_code}</strong></p>}
-              <input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required placeholder="6-digit code" className="input mt-5 text-center text-xl tracking-[0.4em]" />
-              <button className="mt-5 w-full rounded-xl bg-emerald-600 px-4 py-3 font-bold text-white">Verify phone</button>
-              <button type="button" onClick={resendSignupCode} className="mt-4 w-full text-sm font-semibold text-emerald-700">Resend code</button>
-            </> : <>
-              {authMode === "register" && <>
-                <label className="block text-sm font-semibold">Full name<input name="name" autoComplete="name" required minLength={2} className="input mt-2" /></label>
-                <label className="mt-4 block text-sm font-semibold">Mobile number<input name="phone" type="tel" autoComplete="tel" placeholder="+14155552671" pattern="\+[1-9][0-9]{7,14}" required className="input mt-2" /><span className="mt-1 block text-xs font-normal text-slate-500">Include country code. We’ll send your signup code by SMS.</span></label>
-                <label className="mt-4 block text-sm font-semibold">Email address<input name="email" type="email" autoComplete="email" required className="input mt-2" /><span className="mt-1 block text-xs font-normal text-slate-500">Email OTP verification is optional after signup.</span></label>
-              </>}
-              {authMode === "login" && <label className="block text-sm font-semibold">Phone number or email<input name="identifier" autoComplete="username" required className="input mt-2" /></label>}
-              <label className="mt-4 block text-sm font-semibold">Password<input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={8} required className="input mt-2" /></label>
-              <button disabled={authLoading} className="mt-6 w-full rounded-xl bg-emerald-600 px-4 py-3 font-bold text-white disabled:opacity-60">{authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}</button>
-              <button type="button" onClick={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(""); }} className="mt-4 w-full text-sm text-emerald-700">
-                {authMode === "login" ? "New to CommuteCircle? Create an account" : "Already have an account? Sign in"}
+            {authMode === "register" && <>
+              <label className="block text-sm font-semibold">Full name
+                <input name="name" autoComplete="name" required minLength={2} value={signupName} onChange={(event) => setSignupName(event.target.value)} className="input mt-2" />
+              </label>
+              <label className="mt-4 block text-sm font-semibold">Mobile number
+                <div className="input mt-2 flex items-center gap-3">
+                  <span className="border-r border-slate-200 pr-3 text-slate-600">+91</span>
+                  <input name="phone" type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="10-digit mobile number" pattern="[6-9][0-9]{9}" maxLength={10} required value={signupPhone} onChange={(event) => {
+                    const phone = event.target.value.replace(/\D/g, "").slice(0, 10);
+                    setSignupPhone(phone);
+                    if (phone !== signupPhone) {
+                      setOtpChallenge(null);
+                      setSignupCode("");
+                      setVerifiedSignupPhone("");
+                    }
+                  }} className="min-w-0 flex-1 border-0 bg-transparent p-0 outline-none focus:ring-0" />
+                </div>
+                <span className="mt-1 block text-xs font-normal text-slate-500">Enter your 10-digit Indian mobile number. We’ll send a verification code by SMS.</span>
+              </label>
+              <button type="button" disabled={!validSignupPhone || authLoading || !!otpChallenge} onClick={sendSignupCode} className="mt-3 rounded-lg border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
+                {authLoading ? "Please wait..." : otpChallenge ? "OTP sent" : "Send OTP"}
               </button>
+              {otpChallenge && <>
+                {verifiedSignupPhone === signupPhone ? <p role="status" className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Mobile number verified</p> : <>
+                  <p className="mt-3 text-sm text-slate-600">Enter the 6-digit code sent to +91 {signupPhone}. It expires in 5 minutes.</p>
+                  {otpChallenge.dev_code && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">Local development code: <strong>{otpChallenge.dev_code}</strong></p>}
+                  <div className="mt-3 flex gap-2">
+                    <input name="signup-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={signupCode} onChange={(event) => setSignupCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" aria-label="SMS verification code" className="input min-w-0 text-center tracking-[0.3em]" />
+                    <button type="button" disabled={signupCode.length !== 6 || authLoading} onClick={verifySignup} className="shrink-0 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                      {authLoading ? "Verifying..." : "Verify OTP"}
+                    </button>
+                  </div>
+                  <button type="button" disabled={authLoading} onClick={resendSignupCode} className="mt-3 text-sm font-semibold text-emerald-700 disabled:opacity-50">Resend OTP</button>
+                </>}
+              </>}
+              <label className="mt-4 block text-sm font-semibold">Email address <span className="font-normal text-slate-500">(optional)</span>
+                <input name="email" type="email" autoComplete="email" value={signupEmail} onChange={(event) => setSignupEmail(event.target.value)} className="input mt-2" />
+                <span className="mt-1 block text-xs font-normal text-slate-500">You can add an email later. Email verification is optional.</span>
+              </label>
             </>}
+            {authMode === "login" && <label className="block text-sm font-semibold">Phone number or email<input name="identifier" autoComplete="username" required className="input mt-2" /></label>}
+            <label className="mt-4 block text-sm font-semibold">Password
+              <input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input mt-2" />
+              {authMode === "register" && <span className="mt-1 block text-xs font-normal text-slate-500">At least 8 characters, including uppercase, lowercase, and a special character.</span>}
+            </label>
+            <button disabled={authLoading || (authMode === "register" && !signupReady)} className="mt-6 w-full rounded-xl bg-emerald-600 px-4 py-3 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}</button>
+            <button type="button" onClick={() => openAuth(authMode === "login" ? "register" : "login")} className="mt-4 w-full text-sm text-emerald-700">
+              {authMode === "login" ? "New to CommuteCircle? Create an account" : "Already have an account? Sign in"}
+            </button>
           </form>
         </div>
       )}
@@ -719,8 +818,8 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
         </form>
         <section className="rounded-2xl border border-slate-200 bg-white p-6">
           <h2 className="text-xl font-bold">Email verification <span className="text-sm font-normal text-slate-500">(optional)</span></h2>
-          <p className="mt-2 text-sm text-slate-500">{user?.email} · {user?.email_verified ? "Verified" : "Not verified"}</p>
-          {!user?.email_verified && !emailChallenge && <button type="button" onClick={requestEmailOtp} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">Send email code</button>}
+          <p className="mt-2 text-sm text-slate-500">{user?.email || "No email address added"}{user?.email ? ` · ${user.email_verified ? "Verified" : "Not verified"}` : ""}</p>
+          {user?.email && !user.email_verified && !emailChallenge && <button type="button" onClick={requestEmailOtp} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">Send email code</button>}
           {emailChallenge && <form onSubmit={verifyEmailOtp} className="mt-4 space-y-3">
             {emailChallenge.dev_code && <p className="rounded-lg bg-amber-50 p-3 text-sm">Local development code: <strong>{emailChallenge.dev_code}</strong></p>}
             <input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required placeholder="6-digit code" className="input" />
