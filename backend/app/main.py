@@ -18,15 +18,18 @@ from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from dotenv import load_dotenv
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
 from .database import initialize_database, get_db, SessionLocal
 from .models import Booking, CommuterProfile, OtpChallenge, RecurrenceRule, Ride, User, Verification, Vehicle, Workplace
 from .schemas import (
-    LoginRequest, ProfileRequest, RegisterRequest, RideRequest,
+    LoginRequest, ProfileRequest, RegisterRequest, RideRequest, SignupOtpRequest,
     OtpResendRequest, OtpVerifyRequest, VerificationRequest, VehicleRequest,
 )
 
@@ -152,13 +155,23 @@ def send_otp(destination: str, code: str, channel: str):
             raise HTTPException(status_code=503, detail="Unsupported SMS provider")
         account_sid = os.getenv("TWILIO_ACCOUNT_SID")
         auth_token = os.getenv("TWILIO_AUTH_TOKEN")
+        api_key_sid = os.getenv("TWILIO_API_KEY_SID")
+        api_key_secret = os.getenv("TWILIO_API_KEY_SECRET")
         from_number = os.getenv("TWILIO_FROM_NUMBER")
-        if not account_sid or not auth_token or not from_number:
+        if not account_sid or not from_number:
             raise HTTPException(status_code=503, detail="SMS delivery is not configured")
+        if api_key_sid or api_key_secret:
+            if not api_key_sid or not api_key_secret:
+                raise HTTPException(status_code=503, detail="Both Twilio API key SID and secret are required")
+            auth_username, auth_password = api_key_sid, api_key_secret
+        elif auth_token:
+            auth_username, auth_password = account_sid, auth_token
+        else:
+            raise HTTPException(status_code=503, detail="Twilio authentication is not configured")
         url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
         body = urllib.parse.urlencode({"To": destination, "From": from_number, "Body": message}).encode()
         request = urllib.request.Request(url, data=body)
-        request.add_header("Authorization", "Basic " + base64.b64encode(f"{account_sid}:{auth_token}".encode()).decode())
+        request.add_header("Authorization", "Basic " + base64.b64encode(f"{auth_username}:{auth_password}".encode()).decode())
         request.add_header("Content-Type", "application/x-www-form-urlencoded")
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
@@ -267,17 +280,47 @@ def health():
 
 @app.post("/api/auth/register")
 def register(data: RegisterRequest, db: Session = Depends(get_db)):
-    email = data.email.strip().lower()
-    phone = data.phone.strip()
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+    phone = normalize_indian_phone(data.phone)
+    email = data.email
+    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise HTTPException(status_code=422, detail="Enter a valid email address")
-    if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
-        raise HTTPException(status_code=422, detail="Enter a phone number in international format, e.g. +14155552671")
-    if db.scalar(select(User).where(User.email == email)) or db.scalar(select(User).where(User.phone == phone)):
+    challenge = db.get(OtpChallenge, data.challenge_id)
+    if not challenge or challenge.purpose != "signup" or not challenge.consumed or not challenge.verified:
+        raise HTTPException(status_code=400, detail="Verify your phone number before creating an account")
+    if challenge.phone != phone:
+        raise HTTPException(status_code=400, detail="The verified phone number does not match")
+    if db.scalar(select(User).where(User.phone == phone)) or (
+        email and db.scalar(select(User).where(User.email == email))
+    ):
         raise HTTPException(status_code=409, detail="An account already exists for this email or phone")
+    user = User(
+        name=data.name.strip(), email=email, phone=phone,
+        password_hash=pwd_context.hash(data.password), phone_verified=True,
+    )
+    db.add(user)
+    db.flush()
+    db.add(CommuterProfile(user_id=user.id))
+    db.commit()
+    db.refresh(user)
+    return {"access_token": create_token(user.id), "token_type": "bearer", "user": user_payload(user)}
+
+
+def normalize_indian_phone(value: str) -> str:
+    phone = value.strip()
+    if re.fullmatch(r"[6-9]\d{9}", phone):
+        return f"+91{phone}"
+    if re.fullmatch(r"\+91[6-9]\d{9}", phone):
+        return phone
+    raise HTTPException(status_code=422, detail="Enter a valid 10-digit Indian mobile number")
+
+
+@app.post("/api/auth/signup-otp")
+def signup_otp(data: SignupOtpRequest, db: Session = Depends(get_db)):
+    phone = normalize_indian_phone(data.phone)
+    if db.scalar(select(User).where(User.phone == phone)):
+        raise HTTPException(status_code=409, detail="An account already exists for this phone number")
     challenge = create_otp_challenge(
-        db, purpose="signup", channel="sms", destination=phone, phone=phone, email=email,
-        name=data.name.strip(), password_hash=pwd_context.hash(data.password),
+        db, purpose="signup", channel="sms", destination=phone, phone=phone,
     )
     db.commit()
     return challenge
@@ -299,21 +342,14 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
 @app.post("/api/auth/verify-phone")
 def verify_phone(data: OtpVerifyRequest, db: Session = Depends(get_db)):
     challenge = checked_challenge(data.challenge_id, data.code, "signup", db)
-    if not challenge.phone or not challenge.email or not challenge.name or not challenge.password_hash:
-        raise HTTPException(status_code=400, detail="Signup verification details are incomplete")
-    if db.scalar(select(User).where(User.phone == challenge.phone)) or db.scalar(select(User).where(User.email == challenge.email)):
-        raise HTTPException(status_code=409, detail="An account already exists for this email or phone")
-    user = User(
-        name=challenge.name, email=challenge.email, phone=challenge.phone,
-        password_hash=challenge.password_hash, phone_verified=True,
-    )
+    if not challenge.phone:
+        raise HTTPException(status_code=400, detail="This verification code is not linked to a phone number")
+    if db.scalar(select(User).where(User.phone == challenge.phone)):
+        raise HTTPException(status_code=409, detail="An account already exists for this phone number")
     challenge.consumed = True
-    db.add(user)
-    db.flush()
-    db.add(CommuterProfile(user_id=user.id))
+    challenge.verified = True
     db.commit()
-    db.refresh(user)
-    return {"access_token": create_token(user.id), "token_type": "bearer", "user": user_payload(user)}
+    return {"phone_verified": True}
 
 
 @app.post("/api/auth/resend-phone")
@@ -338,6 +374,8 @@ def resend_phone_otp(data: OtpResendRequest, db: Session = Depends(get_db)):
 
 @app.post("/api/auth/email-otp")
 def send_email_otp(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not user.email:
+        raise HTTPException(status_code=400, detail="Add an email address before requesting email verification")
     if user.email_verified:
         raise HTTPException(status_code=409, detail="Email is already verified")
     result = create_otp_challenge(

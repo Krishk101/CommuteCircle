@@ -4,13 +4,42 @@ from pydantic import BaseModel, Field, field_validator
 
 class RegisterRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-    email: str
-    phone: str = Field(min_length=8, max_length=32)
+    email: str | None = Field(default=None, max_length=255)
+    phone: str = Field(min_length=10, max_length=13)
     password: str = Field(min_length=8, max_length=128)
+    challenge_id: int = Field(gt=0)
 
-    @field_validator("name", "email", "phone")
+    @field_validator("name", "phone")
     @classmethod
     def strip_identity_fields(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        email = value.strip().lower()
+        return email or None
+
+    @field_validator("password")
+    @classmethod
+    def require_password_complexity(cls, value: str) -> str:
+        if not any(character.islower() for character in value):
+            raise ValueError("Password must include a lowercase letter")
+        if not any(character.isupper() for character in value):
+            raise ValueError("Password must include an uppercase letter")
+        if not any(not character.isalnum() for character in value):
+            raise ValueError("Password must include a special character")
+        return value
+
+
+class SignupOtpRequest(BaseModel):
+    phone: str = Field(pattern=r"^[6-9]\d{9}$")
+
+    @field_validator("phone")
+    @classmethod
+    def strip_phone(cls, value: str) -> str:
         return value.strip()
 
 

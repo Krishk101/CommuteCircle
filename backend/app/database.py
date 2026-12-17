@@ -13,6 +13,60 @@ class Base(DeclarativeBase):
     pass
 
 
+def _make_user_email_nullable():
+    email_column = next(
+        column for column in inspect(engine).get_columns("users")
+        if column["name"] == "email"
+    )
+    if email_column["nullable"]:
+        return
+    if engine.dialect.name == "sqlite":
+        connection = engine.raw_connection()
+        try:
+            connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute(
+                """
+                CREATE TABLE users_optional_email (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    name VARCHAR(120) NOT NULL,
+                    email VARCHAR(255),
+                    password_hash VARCHAR(255) NOT NULL,
+                    phone VARCHAR(32),
+                    phone_verified BOOLEAN NOT NULL,
+                    email_verified BOOLEAN NOT NULL,
+                    status VARCHAR(30) NOT NULL,
+                    is_verified BOOLEAN NOT NULL,
+                    role VARCHAR(30) NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO users_optional_email
+                    (id, name, email, password_hash, phone, phone_verified, email_verified, status, is_verified, role)
+                SELECT id, name, email, password_hash, phone, phone_verified, email_verified, status, is_verified, role
+                FROM users
+                """
+            )
+            connection.execute("DROP TABLE users")
+            connection.execute("ALTER TABLE users_optional_email RENAME TO users")
+            connection.execute("CREATE UNIQUE INDEX ix_users_email ON users (email)")
+            connection.execute("CREATE UNIQUE INDEX ix_users_phone ON users (phone)")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.close()
+        return
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE users ALTER COLUMN email DROP NOT NULL"))
+        return
+    raise RuntimeError(f"Cannot make users.email nullable for database dialect {engine.dialect.name}")
+
+
 def initialize_database():
     Base.metadata.create_all(engine)
     inspector = inspect(engine)
@@ -21,6 +75,9 @@ def initialize_database():
             "phone": "VARCHAR(32)",
             "phone_verified": "BOOLEAN NOT NULL DEFAULT 0",
             "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
+        },
+        "otp_challenges": {
+            "verified": "BOOLEAN NOT NULL DEFAULT FALSE",
         },
         "vehicles": {
             "vehicle_type": "VARCHAR(30) NOT NULL DEFAULT 'four_wheeler'",
@@ -38,6 +95,7 @@ def initialize_database():
                 if name not in present:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
         connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)"))
+    _make_user_email_nullable()
 
 
 def get_db():
