@@ -73,3 +73,91 @@ export default defineConfig([
 ])
 
 ```
+# CommuteCircle
+
+CommuteCircle is a verified workplace ride-sharing MVP implemented as a React/TypeScript frontend and a modular FastAPI backend.
+
+## Features
+
+- User registration and JWT login
+- Phone-first signup verification by SMS OTP; optional email OTP verification
+- Commuter profiles and workplace selection
+- Workplace verification submission and administrator review
+- Vehicle management
+- Two-wheeler (2 seats) and four-wheeler (4, 6, or 7 seats) driver registration
+- Private driving licence uploads with administrator approval
+- Individual and weekday recurring ride offers
+- Route and ±30-minute departure-time ride matching
+- Selectable pickup and destination suggestions for Delhi, Noida, Gurugram, Faridabad, and Ghaziabad
+- Atomic booking requests and confirmed-seat reservation
+- Booking accept/reject/cancel and ride cancellation workflows
+- Upcoming rides and booking dashboard
+- Approximate pickup location privacy until confirmation
+
+## Architecture
+
+The backend is a modular FastAPI monolith. SQLAlchemy models implement the core User, Workplace, Verification, Vehicle, Ride, RecurrenceRule, and Booking domain classes. SQLite is used by default for local development; PostgreSQL is configured through `docker-compose.yml` and `DATABASE_URL`.
+
+## Local development
+
+Frontend:
+
+```powershell
+npm install
+npm run dev
+```
+
+Backend:
+
+```powershell
+py -m pip install -r backend/requirements.txt
+py -m uvicorn backend.app.main:app --reload --port 8000
+```
+
+Run both with:
+
+```powershell
+npm run dev:full
+```
+
+The development app is available at `http://localhost:5173`.
+
+Signup requires an international phone number (E.164 format, such as `+14155552671`). In local development, the API returns the OTP on-screen for easy testing. Configure Twilio to send SMS codes outside development. Email OTP is optional; configure SMTP to send email codes.
+
+Copy `.env.example` to `.env` to configure the API. Set `SMS_PROVIDER=twilio` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` for production SMS. Set the SMTP variables to enable optional email OTP. Never use development OTP mode or the example JWT secret in production.
+
+Driver onboarding: register the vehicle, upload a driving licence (PDF/JPG/PNG, maximum 5 MB), and wait for an administrator to approve it. Licence files are stored privately and are only served to authenticated administrators.
+
+## Docker
+
+```powershell
+docker compose up --build
+```
+
+The API is available at `http://localhost:8000/docs` and PostgreSQL at port `5432`.
+
+## Seed administrator
+
+The backend seeds one administrator account:
+
+- Email: `admin@commutecircle.local`
+- Password: `Admin123!`
+
+Change or remove this account before production use.
+
+## Testing
+
+```powershell
+py -m pytest backend/tests
+npm run build
+npm run lint
+```
+
+## MVP business defaults
+
+- Only workplace-verified users can offer or request rides.
+- Drivers accept or reject booking requests.
+- A ride match uses text route matching and a configurable 30-minute departure tolerance.
+- Pickup locations are approximate until a booking is accepted.
+- Accepted bookings reserve seats; cancellation releases the seat.
+- Recurring weekday schedules create separate ride occurrences.

@@ -11,6 +11,10 @@ node_modules
 dist
 dist-ssr
 *.local
+*.db
+__pycache__/
+.pytest_cache/
+backend/private_uploads/
 
 # Editor directories and files
 .vscode/*
