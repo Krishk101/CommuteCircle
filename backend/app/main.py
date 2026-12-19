@@ -4,10 +4,6 @@ import os
 import re
 import secrets
 import smtplib
-import base64
-import urllib.error
-import urllib.parse
-import urllib.request
 import uuid
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -145,41 +141,10 @@ def otp_digest(code: str) -> str:
 def send_otp(destination: str, code: str, channel: str):
     message = f"Your CommuteCircle verification code is {code}. It expires in 5 minutes."
     if channel == "sms":
-        provider = os.getenv("SMS_PROVIDER", "console").lower()
-        if provider == "console":
-            if os.getenv("APP_ENV", "development").lower() not in {"development", "test"}:
-                raise HTTPException(status_code=503, detail="SMS delivery is not configured")
-            print(f"Development OTP for {destination}: {code}")
-            return "development"
-        if provider != "twilio":
-            raise HTTPException(status_code=503, detail="Unsupported SMS provider")
-        account_sid = os.getenv("TWILIO_ACCOUNT_SID")
-        auth_token = os.getenv("TWILIO_AUTH_TOKEN")
-        api_key_sid = os.getenv("TWILIO_API_KEY_SID")
-        api_key_secret = os.getenv("TWILIO_API_KEY_SECRET")
-        from_number = os.getenv("TWILIO_FROM_NUMBER")
-        if not account_sid or not from_number:
-            raise HTTPException(status_code=503, detail="SMS delivery is not configured")
-        if api_key_sid or api_key_secret:
-            if not api_key_sid or not api_key_secret:
-                raise HTTPException(status_code=503, detail="Both Twilio API key SID and secret are required")
-            auth_username, auth_password = api_key_sid, api_key_secret
-        elif auth_token:
-            auth_username, auth_password = account_sid, auth_token
-        else:
-            raise HTTPException(status_code=503, detail="Twilio authentication is not configured")
-        url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
-        body = urllib.parse.urlencode({"To": destination, "From": from_number, "Body": message}).encode()
-        request = urllib.request.Request(url, data=body)
-        request.add_header("Authorization", "Basic " + base64.b64encode(f"{auth_username}:{auth_password}".encode()).decode())
-        request.add_header("Content-Type", "application/x-www-form-urlencoded")
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                if response.status >= 300:
-                    raise HTTPException(status_code=502, detail="SMS delivery failed")
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as error:
-            raise HTTPException(status_code=502, detail="SMS delivery failed") from error
-        return "sms"
+        if os.getenv("APP_ENV", "development").lower() not in {"development", "test"}:
+            raise HTTPException(status_code=503, detail="In-app OTP is available only in development")
+        print(f"Development OTP for {destination}: {code}")
+        return "development"
 
     host = os.getenv("SMTP_HOST")
     sender = os.getenv("SMTP_FROM")

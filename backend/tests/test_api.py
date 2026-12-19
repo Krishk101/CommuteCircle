@@ -1,10 +1,9 @@
-import base64
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
-from urllib.parse import parse_qs
 
 from backend.app import database as app_database
 from backend.app.database import Base, get_db
@@ -30,7 +29,8 @@ client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def clean_database():
+def clean_database(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     yield
@@ -224,40 +224,16 @@ def test_health():
     assert client.get("/api/health").json() == {"status": "ok"}
 
 
-def test_twilio_sms_uses_api_key_credentials(monkeypatch):
-    monkeypatch.setenv("SMS_PROVIDER", "twilio")
-    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC00000000000000000000000000000000")
-    monkeypatch.setenv("TWILIO_API_KEY_SID", "SK00000000000000000000000000000000")
-    monkeypatch.setenv("TWILIO_API_KEY_SECRET", "test-api-key-secret")
-    monkeypatch.delenv("TWILIO_AUTH_TOKEN", raising=False)
-    monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15005550006")
-    captured = {}
+def test_signup_otp_is_displayed_only_in_development(monkeypatch, capsys):
+    monkeypatch.setenv("APP_ENV", "development")
+    assert send_otp("+919876543210", "123456", "sms") == "development"
+    assert "Development OTP for +919876543210: 123456" in capsys.readouterr().out
 
-    class TwilioResponse:
-        status = 201
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-    def fake_urlopen(request, timeout):
-        captured["url"] = request.full_url
-        captured["authorization"] = request.get_header("Authorization")
-        captured["payload"] = parse_qs(request.data.decode())
-        assert timeout == 10
-        return TwilioResponse()
-
-    monkeypatch.setattr("backend.app.main.urllib.request.urlopen", fake_urlopen)
-    assert send_otp("+919876543210", "123456", "sms") == "sms"
-    expected_credentials = base64.b64encode(
-        b"SK00000000000000000000000000000000:test-api-key-secret"
-    ).decode()
-    assert captured["url"] == "https://api.twilio.com/2010-04-01/Accounts/AC00000000000000000000000000000000/Messages.json"
-    assert captured["authorization"] == f"Basic {expected_credentials}"
-    assert captured["payload"]["To"] == ["+919876543210"]
-    assert captured["payload"]["From"] == ["+15005550006"]
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(HTTPException) as error:
+        send_otp("+919876543210", "123456", "sms")
+    assert error.value.status_code == 503
+    assert error.value.detail == "In-app OTP is available only in development"
 
 
 def test_existing_sqlite_users_can_have_optional_email(tmp_path, monkeypatch):

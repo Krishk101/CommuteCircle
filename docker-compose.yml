@@ -19,12 +19,6 @@ services:
       JWT_SECRET: ${JWT_SECRET:-replace-this-in-production}
       CORS_ORIGINS: http://localhost:5173
       APP_ENV: ${APP_ENV:-development}
-      SMS_PROVIDER: ${SMS_PROVIDER:-console}
-      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
-      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
-      TWILIO_API_KEY_SID: ${TWILIO_API_KEY_SID:-}
-      TWILIO_API_KEY_SECRET: ${TWILIO_API_KEY_SECRET:-}
-      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
