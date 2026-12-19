@@ -1,7 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class User(Base):
@@ -16,6 +20,8 @@ class User(Base):
     status: Mapped[str] = mapped_column(String(30), default="active")
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     role: Mapped[str] = mapped_column(String(30), default="commuter")
+    profile_photo_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    profile_photo_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     profile: Mapped["CommuterProfile | None"] = relationship(back_populates="user", uselist=False)
     vehicle: Mapped["Vehicle | None"] = relationship(back_populates="owner", uselist=False)
@@ -30,6 +36,7 @@ class CommuterProfile(Base):
     workplace_id: Mapped[int | None] = mapped_column(ForeignKey("workplaces.id"), nullable=True)
     preferred_time: Mapped[str | None] = mapped_column(String(30), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    company: Mapped[str | None] = mapped_column(String(160), nullable=True)
     user: Mapped["User"] = relationship(back_populates="profile")
 
 
@@ -47,6 +54,7 @@ class Verification(Base):
     method: Mapped[str] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(30), default="pending")
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    work_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
@@ -55,8 +63,14 @@ class Vehicle(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
     model: Mapped[str] = mapped_column(String(120))
+    registration_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    license_number_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    license_document_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     capacity: Mapped[int] = mapped_column(Integer)
     vehicle_type: Mapped[str] = mapped_column(String(30), default="four_wheeler")
+    make: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    color: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    license_expiry: Mapped[str | None] = mapped_column(String(20), nullable=True)
     license_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     license_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     license_status: Mapped[str] = mapped_column(String(30), default="not_submitted")
@@ -75,7 +89,7 @@ class OtpChallenge(Base):
     name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     code_hash: Mapped[str] = mapped_column(String(128))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     consumed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -112,6 +126,6 @@ class Booking(Base):
     ride_id: Mapped[int] = mapped_column(ForeignKey("rides.id"), index=True)
     passenger_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     status: Mapped[str] = mapped_column(String(30), default="requested", index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     ride: Mapped["Ride"] = relationship(back_populates="bookings")
     passenger: Mapped["User"] = relationship(back_populates="bookings")

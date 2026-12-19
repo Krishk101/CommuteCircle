@@ -1,5 +1,22 @@
-from datetime import datetime
-from pydantic import BaseModel, Field, field_validator
+import re
+from datetime import date, datetime
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
+
+from .catalog import COMPANY_BY_NAME, VEHICLE_BRANDS
+
+
+def canonical_company(value: object) -> object:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Choose a company from the list")
+    name = value.strip()
+    if not name:
+        return None
+    company = COMPANY_BY_NAME.get(name.casefold())
+    if not company:
+        raise ValueError("Choose a company from the list")
+    return company["name"]
 
 
 class RegisterRequest(BaseModel):
@@ -8,11 +25,20 @@ class RegisterRequest(BaseModel):
     phone: str = Field(min_length=10, max_length=13)
     password: str = Field(min_length=8, max_length=128)
     challenge_id: int = Field(gt=0)
+    company: str | None = Field(default=None, max_length=160)
 
     @field_validator("name", "phone")
     @classmethod
     def strip_identity_fields(cls, value: str) -> str:
-        return value.strip()
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("This field cannot be blank")
+        return normalized
+
+    @field_validator("company", mode="before")
+    @classmethod
+    def normalize_company(cls, value: object) -> object:
+        return canonical_company(value)
 
     @field_validator("email", mode="before")
     @classmethod
@@ -37,15 +63,15 @@ class RegisterRequest(BaseModel):
 class SignupOtpRequest(BaseModel):
     phone: str = Field(pattern=r"^[6-9]\d{9}$")
 
-    @field_validator("phone")
+    @field_validator("phone", mode="before")
     @classmethod
-    def strip_phone(cls, value: str) -> str:
-        return value.strip()
+    def strip_phone(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
 
 
 class LoginRequest(BaseModel):
     identifier: str = Field(min_length=1, max_length=255)
-    password: str
+    password: str = Field(min_length=1, max_length=128)
 
 
 class OtpVerifyRequest(BaseModel):
@@ -64,41 +90,163 @@ class TokenResponse(BaseModel):
 
 class ProfileRequest(BaseModel):
     workplace_id: int | None = None
-    preferred_time: str | None = None
-    phone: str | None = None
+    preferred_time: str | None = Field(default=None, max_length=30)
+    phone: str | None = Field(default=None, max_length=30)
+    company: str | None = Field(default=None, max_length=160)
+
+    @field_validator("preferred_time", "phone", mode="before")
+    @classmethod
+    def strip_optional_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("company", mode="before")
+    @classmethod
+    def normalize_company(cls, value: object) -> object:
+        return canonical_company(value)
 
 
 class VehicleRequest(BaseModel):
     model: str = Field(min_length=1, max_length=120)
+    registration_number: str = Field(min_length=7, max_length=15)
+    license_number: str | None = Field(default=None, min_length=12, max_length=20)
     vehicle_type: str
     capacity: int
+    make: str | None = Field(default=None, max_length=80)
+    color: str | None = Field(default=None, max_length=40)
+    license_expiry: str | None = None
 
-    @field_validator("model")
+    @field_validator("model", "registration_number")
     @classmethod
-    def strip_model(cls, value: str) -> str:
-        return value.strip()
+    def normalize_vehicle_text(cls, value: str, info: ValidationInfo) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("This field cannot be blank")
+        if info.field_name == "registration_number":
+            normalized = re.sub(r"[\s-]", "", normalized).upper()
+            indian_plate = re.fullmatch(r"[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,6}", normalized)
+            bharat_plate = re.fullmatch(r"\d{2}BH\d{4}[A-Z]{1,2}", normalized)
+            if not indian_plate and not bharat_plate:
+                raise ValueError("Enter a valid vehicle registration number")
+        return normalized
+
+    @field_validator("make", mode="before")
+    @classmethod
+    def normalize_make(cls, value: object, info: ValidationInfo) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Choose a valid vehicle make")
+        make = value.strip()
+        if not make:
+            return None
+        vehicle_type = info.data.get("vehicle_type")
+        brands = VEHICLE_BRANDS.get(vehicle_type) if isinstance(vehicle_type, str) else None
+        if brands is not None and make not in brands:
+            raise ValueError("Choose a valid vehicle make for this vehicle type")
+        return make
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def normalize_color(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("license_expiry", mode="before")
+    @classmethod
+    def normalize_license_expiry(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Enter the licence expiry date as YYYY-MM-DD")
+        expiry = value.strip()
+        if not expiry:
+            return None
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expiry):
+            raise ValueError("Enter the licence expiry date as YYYY-MM-DD")
+        try:
+            date.fromisoformat(expiry)
+        except ValueError as error:
+            raise ValueError("Enter a valid licence expiry date") from error
+        return expiry
+
+    @field_validator("license_number", mode="before")
+    @classmethod
+    def normalize_license_number(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Enter a valid Indian driving licence number")
+        normalized = re.sub(r"[\s-]", "", value).upper()
+        if not normalized:
+            return None
+        if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10,18}", normalized):
+            raise ValueError("Enter a valid Indian driving licence number")
+        return normalized
 
 
 class VerificationRequest(BaseModel):
     method: str = "workplace_email"
     evidence: str = Field(min_length=2, max_length=2000)
 
-    @field_validator("evidence")
+    @field_validator("method")
     @classmethod
-    def strip_evidence(cls, value: str) -> str:
-        return value.strip()
+    def check_method(cls, value: str) -> str:
+        if value not in {"workplace_email", "workplace_id"}:
+            raise ValueError("Choose a valid verification method")
+        return value
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def strip_evidence(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+class WorkplaceEmailRequest(BaseModel):
+    work_email: str = Field(min_length=5, max_length=255)
+
+    @field_validator("work_email", mode="before")
+    @classmethod
+    def normalize_work_email(cls, value: object) -> object:
+        if not isinstance(value, str):
+            raise ValueError("Enter your work email address")
+        email = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise ValueError("Enter a valid work email address")
+        return email
+
+
+class WorkplaceEmailVerifyRequest(BaseModel):
+    challenge_id: int
+    code: str = Field(pattern=r"^\d{6}$")
 
 
 class RideRequest(BaseModel):
-    origin: str = Field(min_length=2)
-    destination: str = Field(min_length=2)
+    origin: str = Field(min_length=2, max_length=255)
+    destination: str = Field(min_length=2, max_length=255)
     departure_time: datetime
     seats: int = Field(ge=1, le=8)
-    pickup_location: str | None = None
+    pickup_location: str | None = Field(default=None, max_length=255)
     recurrence_days: list[str] = Field(default_factory=list)
     recurrence_end: str | None = None
 
-    @field_validator("origin", "destination")
+    @field_validator("origin", "destination", mode="before")
     @classmethod
-    def strip_places(cls, value: str) -> str:
-        return value.strip()
+    def strip_places(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("pickup_location", mode="before")
+    @classmethod
+    def strip_pickup(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("recurrence_end", mode="before")
+    @classmethod
+    def strip_recurrence_end(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value

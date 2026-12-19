@@ -1,164 +1,57 @@
-# React + TypeScript + Vite
-
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
-
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
-```
-
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
-```
 # CommuteCircle
 
-CommuteCircle is a verified workplace ride-sharing MVP implemented as a React/TypeScript frontend and a modular FastAPI backend.
+CommuteCircle is a Delhi NCR workplace ride-sharing application built with React, TypeScript, FastAPI, and SQLAlchemy.
 
-## Features
+## What it does
 
-- User registration and JWT login
-- Phone-first signup with India +91 mobile number and SMS OTP; email is optional
-- Commuter profiles and workplace selection
-- Workplace verification submission and administrator review
-- Vehicle management
-- Two-wheeler (2 seats) and four-wheeler (4, 6, or 7 seats) driver registration
-- Private driving licence uploads with administrator approval
-- Individual and weekday recurring ride offers
-- Route and ±30-minute departure-time ride matching
-- Selectable pickup and destination suggestions for Delhi, Noida, Gurugram, Faridabad, and Ghaziabad
-- Atomic booking requests and confirmed-seat reservation
-- Booking accept/reject/cancel and ride cancellation workflows
-- Upcoming rides and booking dashboard
-- Approximate pickup location privacy until confirmation
-
-## Architecture
-
-The backend is a modular FastAPI monolith. SQLAlchemy models implement the core User, Workplace, Verification, Vehicle, Ride, RecurrenceRule, and Booking domain classes. SQLite is used by default for local development; PostgreSQL is configured through `docker-compose.yml` and `DATABASE_URL`.
+- Phone-first account signup with India +91 numbers, password guidance, company selection, and one-time verification
+- Commuter profiles with optional profile photo, work-email verification with a one-time code, ride search, bookings, and dashboards
+- Driver onboarding for two-wheelers and four-wheelers with brand and model lists, licence expiry, private driving-licence review, and vehicle registration checks
+- Admin dashboard with pending approval counts, verification and licence review queues, and recent users
+- One-off and recurring rides, seat reservation, and approximate pickup privacy until a booking is accepted
+- Suggested pickup and destination locations across Delhi, Noida, Greater Noida, Gurugram, Faridabad, Ghaziabad, and nearby NCR towns
 
 ## Local development
 
-Frontend:
-
 ```powershell
-npm install
-npm run dev
-```
-
-Backend:
-
-```powershell
-py -m pip install -r backend/requirements.txt
 Copy-Item .env.example .env
-py -m uvicorn backend.app.main:app --reload --port 8000
-```
-
-Run both with:
-
-```powershell
+py -m pip install -r backend/requirements.txt
+npm install
 npm run dev:full
 ```
 
-The development app is available at `http://localhost:5173`.
+The app is available at `http://localhost:5173`. Development OTPs are shown in the signup flow and printed to the local API console. No SMS is sent. The known demo administrator (`admin@commutecircle.local` / `Admin123!`) is created only when `APP_ENV=development` or `APP_ENV=test`; never use demo credentials outside a local environment.
 
-Signup uses a 10-digit Indian mobile number with the +91 country code and requires OTP verification before account creation. Passwords must be at least 8 characters and include an uppercase letter, a lowercase letter, and a special character. Email is optional; email OTP verification is also optional when an email is provided. In local development, the OTP is displayed in the signup dialog for testing; no SMS is sent. Real SMS delivery is currently disabled.
+## Production and staging configuration
 
-The backend loads `.env` automatically from the repository root. Set `APP_ENV=development` to enable in-app OTP during local development. In other environments signup OTP delivery is disabled. Set the SMTP variables to enable optional email OTP. Never use the example JWT secret in production.
+Set `APP_ENV=production` (or `staging`) and provide:
 
-Driver onboarding: register the vehicle, upload a driving licence (PDF/JPG/PNG, maximum 5 MB), and wait for an administrator to approve it. Licence files are stored privately and are only served to authenticated administrators.
+- `JWT_SECRET`: a randomly generated secret with at least 32 characters
+- `LICENSE_HASH_KEY`: an independent, stable secret of at least 32 characters; changing it prevents matching existing licence numbers
+- `CORS_ORIGINS`: comma-separated, exact HTTPS origins for the deployed frontend
+- A PostgreSQL `DATABASE_URL` and durable private storage for driving-licence files
+- `ADMIN_BOOTSTRAP_EMAIL` and a unique password of at least 16 characters for the first administrator; remove the bootstrap password from the deployment environment after initial setup
+- A real SMS OTP provider before enabling public phone signup; in-app OTP is intentionally unavailable outside development/test
+- SMTP settings only if optional email verification is enabled
 
-## Docker
+For Compose, copy `.env.example` to `.env`, replace all example values, and use a URL-safe random `POSTGRES_PASSWORD`. `docker compose up --build` runs the API as a non-root user, keeps PostgreSQL off the host network, waits for database health, and stores uploaded licences in a private named volume. Compose is a deployment starting point, not a substitute for an HTTPS reverse proxy, TLS certificates, centralized logs, database backups, edge rate limiting, and operational monitoring.
 
-```powershell
-docker compose up --build
-```
+Browser sessions use an HttpOnly, SameSite=Strict cookie; production cookies require HTTPS. Unsafe cookie-authenticated requests are restricted to configured origins. API documentation is disabled in production/staging, and API responses include security/cache headers. Bearer authentication remains available for non-browser API clients. Phone numbers, vehicle registration plates, and hashed driving-licence numbers are protected by database uniqueness constraints; licence numbers are HMAC-hashed and never returned by the API.
 
-The API is available at `http://localhost:8000/docs` and PostgreSQL at port `5432`.
+The database applies additive schema updates at startup. Back up the database before upgrades and test migrations against a copy first. Existing duplicate phone numbers, vehicle registrations, licence hashes, or active ride bookings must be reviewed before unique indexes can be created; the app fails rather than silently deleting or merging accounts.
 
-## Seed administrator
-
-The backend seeds one administrator account:
-
-- Email: `admin@commutecircle.local`
-- Password: `Admin123!`
-
-Change or remove this account before production use.
-
-## Testing
+## Tests and checks
 
 ```powershell
-py -m pytest backend/tests
-npm run build
+py -m pytest backend/tests -q
 npm run lint
+npm run build
 ```
 
-## MVP business defaults
+## Photo credits
 
-- Only workplace-verified users can offer or request rides.
-- Drivers accept or reject booking requests.
-- A ride match uses text route matching and a configurable 30-minute departure tolerance.
-- Pickup locations are approximate until a booking is accepted.
-- Accepted bookings reserve seats; cancellation releases the seat.
-- Recurring weekday schedules create separate ride occurrences.
+The locally hosted commute photos are from [Unsplash](https://unsplash.com/license): carpool city drive by Prasad Panchakshari, scooter at India Gate by Ather Energy, Indian city street by Lukas Kienzler, and evening drive photo from Unsplash. Images are stored locally in `public/images` so the app does not depend on external image hosts.
+
+## Before a public launch
+
+This repository is still an MVP. Configure and verify a production SMS provider, complete privacy/terms and data-retention policies for identity documents, arrange independent security testing, set up a tested backup/restore process, and deploy behind a rate-limiting HTTPS gateway. Do not collect real driving licences until those operational and legal controls are in place.

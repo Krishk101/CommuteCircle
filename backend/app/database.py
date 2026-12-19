@@ -5,7 +5,7 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./commutecircle.db")
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
@@ -75,12 +75,26 @@ def initialize_database():
             "phone": "VARCHAR(32)",
             "phone_verified": "BOOLEAN NOT NULL DEFAULT 0",
             "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
+            "profile_photo_path": "VARCHAR(500)",
+            "profile_photo_updated_at": "TIMESTAMP",
+        },
+        "commuter_profiles": {
+            "company": "VARCHAR(160)",
+        },
+        "verifications": {
+            "work_email": "VARCHAR(255)",
         },
         "otp_challenges": {
             "verified": "BOOLEAN NOT NULL DEFAULT FALSE",
         },
         "vehicles": {
             "vehicle_type": "VARCHAR(30) NOT NULL DEFAULT 'four_wheeler'",
+            "make": "VARCHAR(80)",
+            "color": "VARCHAR(40)",
+            "license_expiry": "VARCHAR(20)",
+            "registration_number": "VARCHAR(30)",
+            "license_number_hash": "VARCHAR(64)",
+            "license_document_sha256": "VARCHAR(64)",
             "license_path": "VARCHAR(500)",
             "license_file_name": "VARCHAR(255)",
             "license_status": "VARCHAR(30) NOT NULL DEFAULT 'not_submitted'",
@@ -94,7 +108,32 @@ def initialize_database():
             for name, definition in columns.items():
                 if name not in present:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
+        connection.execute(text(
+            "UPDATE vehicles SET registration_number = "
+            "REPLACE(REPLACE(UPPER(registration_number), ' ', ''), '-', '') "
+            "WHERE registration_number IS NOT NULL"
+        ))
         connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)"))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_vehicles_registration_number "
+            "ON vehicles (registration_number) "
+            "WHERE registration_number IS NOT NULL AND registration_number <> ''"
+        ))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_vehicles_license_number_hash "
+            "ON vehicles (license_number_hash) "
+            "WHERE license_number_hash IS NOT NULL"
+        ))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_vehicles_license_document_sha256 "
+            "ON vehicles (license_document_sha256) "
+            "WHERE license_document_sha256 IS NOT NULL"
+        ))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_active_booking_per_passenger_ride "
+            "ON bookings (ride_id, passenger_id) "
+            "WHERE status IN ('requested', 'accepted')"
+        ))
     _make_user_email_nullable()
 
 
