@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
 
 type Page = "home" | "find" | "offer" | "dashboard" | "profile" | "admin";
 type User = {
@@ -12,6 +12,8 @@ type User = {
   is_verified: boolean;
   driver_license_status?: string;
   role: string;
+  photo_url?: string | null;
+  company?: string | null;
 };
 type Ride = {
   id: number;
@@ -19,36 +21,215 @@ type Ride = {
   origin: string;
   destination: string;
   departure_time: string;
+  vehicle_type: string | null;
+  total_seats?: number;
   available_seats: number;
   pickup_location: string;
   status: string;
 };
+type Vehicle = {
+  make?: string | null;
+  model: string;
+  registration_number: string | null;
+  license_number_set: boolean;
+  vehicle_type: string;
+  capacity: number;
+  license_status: string;
+  license_file_name?: string | null;
+  color?: string | null;
+  license_expiry?: string | null;
+};
+type VehicleDetails = {
+  make: string;
+  model: string;
+  registration_number: string;
+  license_number: string;
+  vehicle_type: string;
+  capacity: number;
+  color: string;
+  license_expiry: string;
+};
 type NoticeTone = "success" | "error" | "info";
 type MessageHandler = (value: string, tone?: NoticeTone) => void;
+type SearchPreset = { origin: string; destination: string };
 
-const tokenKey = "commutecircle_token";
+const companies: { name: string; domains: string[] }[] = [
+  { name: "HCLTech", domains: ["hcltech.com", "hcl.com"] },
+  { name: "Infosys", domains: ["infosys.com"] },
+  { name: "Tech Mahindra", domains: ["techmahindra.com"] },
+  { name: "EY", domains: ["ey.com", "in.ey.com"] },
+  { name: "TCS", domains: ["tcs.com"] },
+  { name: "Wipro", domains: ["wipro.com"] },
+  { name: "Accenture", domains: ["accenture.com"] },
+  { name: "Cognizant", domains: ["cognizant.com"] },
+  { name: "Capgemini", domains: ["capgemini.com"] },
+  { name: "Deloitte", domains: ["deloitte.com"] },
+  { name: "KPMG", domains: ["kpmg.com"] },
+  { name: "PwC", domains: ["pwc.com", "in.pwc.com"] },
+  { name: "IBM", domains: ["ibm.com"] },
+  { name: "Google", domains: ["google.com"] },
+  { name: "Microsoft", domains: ["microsoft.com"] },
+  { name: "Amazon", domains: ["amazon.com", "amazon.in"] },
+  { name: "Adobe", domains: ["adobe.com"] },
+  { name: "Genpact", domains: ["genpact.com"] },
+  { name: "NTT DATA", domains: ["nttdata.com"] },
+  { name: "DXC Technology", domains: ["dxc.com"] },
+  { name: "HDFC Bank", domains: ["hdfcbank.com"] },
+  { name: "ICICI Bank", domains: ["icicibank.com"] },
+  { name: "Samsung", domains: ["samsung.com"] },
+  { name: "Samsung R&D Institute", domains: ["samsung.com"] },
+  { name: "Bharti Airtel", domains: ["airtel.in", "airtel.com"] },
+  { name: "Reliance Jio", domains: ["jio.com", "ril.com"] },
+  { name: "Flipkart", domains: ["flipkart.com"] },
+  { name: "Paytm", domains: ["paytm.com", "paytm.in"] },
+  { name: "Zomato", domains: ["zomato.com"] },
+  { name: "Swiggy", domains: ["swiggy.in", "swiggy.com"] },
+  { name: "MakeMyTrip", domains: ["makemytrip.com"] },
+  { name: "Nagarro", domains: ["nagarro.com"] },
+  { name: "Persistent Systems", domains: ["persistent.com"] },
+  { name: "LTIMindtree", domains: ["ltimindtree.com"] },
+  { name: "Mphasis", domains: ["mphasis.com"] },
+  { name: "Oracle", domains: ["oracle.com"] },
+  { name: "SAP", domains: ["sap.com"] },
+  { name: "Salesforce", domains: ["salesforce.com"] },
+  { name: "Cisco", domains: ["cisco.com"] },
+  { name: "Qualcomm", domains: ["qualcomm.com"] },
+  { name: "NVIDIA", domains: ["nvidia.com"] },
+  { name: "PayU", domains: ["payu.in", "payu.com"] },
+  { name: "Policybazaar", domains: ["policybazaar.com"] },
+  { name: "Nykaa", domains: ["nykaa.com"] },
+  { name: "Ola", domains: ["olacabs.com", "olaelectric.com"] },
+  { name: "Uber", domains: ["uber.com"] },
+  { name: "Hero MotoCorp", domains: ["heromotocorp.com"] },
+  { name: "TVS Motor", domains: ["tvsmotor.com"] },
+  { name: "Bajaj Auto", domains: ["bajajauto.com"] },
+  { name: "Maruti Suzuki", domains: ["marutisuzuki.com"] },
+  { name: "Tata Motors", domains: ["tatamotors.com"] },
+];
+
+const vehicleBrands: Record<string, Record<string, string[]>> = {
+  two_wheeler: {
+    Honda: ["Activa 6G", "Activa 125", "Dio", "Shine 125", "SP 125", "Unicorn", "Hornet 2.0", "CB350"],
+    TVS: ["Jupiter", "Ntorq 125", "Raider 125", "Apache RTR 160", "Apache RTR 200", "iQube", "Scooty Pep+"],
+    Hero: ["Splendor Plus", "HF Deluxe", "Passion Pro", "Glamour", "Xoom 110", "Xpulse 200", "Vida V1"],
+    Bajaj: ["Pulsar 125", "Pulsar 150", "Pulsar N160", "Chetak", "Platina 110", "Avenger 220", "Dominar 400"],
+    Yamaha: ["Fascino 125", "RayZR 125", "FZ-S", "MT-15", "R15", "Aerox 155"],
+    Suzuki: ["Access 125", "Burgman Street", "Avenis", "Gixxer", "Gixxer SF"],
+    "Royal Enfield": ["Classic 350", "Hunter 350", "Meteor 350", "Himalayan", "Bullet 350"],
+    "Ola Electric": ["S1 X", "S1 Pro", "S1 Air", "Roadster X"],
+    "Ather Energy": ["450S", "450X", "Rizta"],
+    KTM: ["Duke 200", "Duke 250", "RC 200", "Adventure 250"],
+    Jawa: ["42", "Jawa 350", "Yezdi Roadster"],
+    Piaggio: ["Vespa LX 125", "Vespa VXL 150"],
+    Aprilia: ["SR 125", "SR 160", "RS 457"],
+    "Harley-Davidson": ["X440", "Nightster", "Sportster S"],
+    "Kinetic Green": ["Zing", "E-Luna", "Flex"],
+  },
+  four_wheeler: {
+    "Maruti Suzuki": ["Alto K10", "WagonR", "Swift", "Dzire", "Baleno", "Fronx", "Brezza", "Ertiga", "XL6", "Grand Vitara", "Jimny", "Ciaz"],
+    Hyundai: ["Grand i10 Nios", "Exter", "i20", "Venue", "Creta", "Alcazar", "Tucson", "Verna", "Ioniq 5"],
+    "Tata Motors": ["Tiago", "Tigor", "Altroz", "Punch", "Nexon", "Curvv", "Harrier", "Safari", "Tiago EV", "Nexon EV"],
+    Mahindra: ["XUV300", "XUV 3XO", "Thar", "Thar Roxx", "Scorpio", "Scorpio-N", "XUV700", "Bolero", "XUV400"],
+    Honda: ["Amaze", "City", "Elevate", "WR-V"],
+    Toyota: ["Glanza", "Taisor", "Urban Cruiser Hyryder", "Innova Crysta", "Innova Hycross", "Fortuner"],
+    Kia: ["Sonet", "Seltos", "Carens", "Carnival", "EV6"],
+    MG: ["Comet EV", "Astor", "Hector", "ZS EV", "Windsor EV"],
+    Renault: ["Kwid", "Triber", "Kiger"],
+    Volkswagen: ["Polo", "Virtus", "Taigun", "Tiguan"],
+    Skoda: ["Slavia", "Kushaq", "Kylaq", "Octavia"],
+    Nissan: ["Magnite", "Kicks"],
+    Ford: ["Figo", "Aspire", "EcoSport", "Endeavour"],
+    BMW: ["2 Series Gran Coupe", "3 Series", "5 Series", "X1", "X3", "iX"],
+    "Mercedes-Benz": ["A-Class", "C-Class", "E-Class", "GLA", "GLC", "EQS"],
+    Audi: ["A4", "A6", "Q3", "Q5", "Q7", "e-tron"],
+    Tesla: ["Model 3", "Model Y"],
+    BYD: ["Atto 3", "eMAX 7", "Seal"],
+    Jeep: ["Compass", "Meridian", "Wrangler"],
+    Citroen: ["C3", "eC3", "C3 Aircross", "Basalt"],
+  },
+};
+
+const emptyVehicleDetails = (vehicleType = "four_wheeler"): VehicleDetails => ({
+  vehicle_type: vehicleType,
+  make: "",
+  model: "",
+  color: "",
+  registration_number: "",
+  license_number: "",
+  license_expiry: "",
+  capacity: vehicleType === "two_wheeler" ? 2 : 4,
+});
+
 const localDateTimeMin = () => {
   const date = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000);
   return date.toISOString().slice(0, 16);
 };
+const todayLocal = () => localDateTimeMin().slice(0, 10);
+const pretty = (value: string) => value.replaceAll("_", " ");
+const formatDeparture = (value: string) => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Departure time to be confirmed";
+  return date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+};
+const badgeTone = (status: string) => {
+  if (["approved", "accepted", "scheduled"].includes(status)) return "badge badge-green";
+  if (["pending", "requested"].includes(status)) return "badge badge-amber";
+  if (["rejected", "cancelled"].includes(status)) return "badge badge-red";
+  return "badge badge-slate";
+};
+const weekDays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
 const locationGroups = [
-  { city: "Delhi", places: ["Delhi", "Connaught Place (CP)", "Karol Bagh", "Dwarka", "Rohini", "Saket", "Nehru Place", "Kashmere Gate", "New Delhi Railway Station", "IGI Airport"] },
-  { city: "Noida", places: ["Noida", "Sector 18", "Sector 62", "Sector 63", "Sector 125", "Sector 132", "Sector 137", "Botanical Garden Metro", "Noida City Centre"] },
-  { city: "Gurugram", places: ["Gurugram", "Cyber City", "Udyog Vihar", "Golf Course Road", "Sohna Road", "MG Road", "Sector 29", "Millennium City Centre", "IFFCO Chowk"] },
-  { city: "Faridabad", places: ["Faridabad", "Neelam Chowk Ajronda", "Badarpur Border", "Sector 15", "Sector 16", "Sector 37", "Ballabgarh", "Old Faridabad"] },
-  { city: "Ghaziabad", places: ["Ghaziabad", "Indirapuram", "Vaishali", "Kaushambi", "Raj Nagar Extension", "Ghaziabad Junction", "Mohan Nagar", "Sahibabad"] },
+  { city: "Delhi", places: ["Delhi", "Connaught Place (CP)", "Karol Bagh", "Dwarka", "Dwarka Sector 21", "Rohini", "Pitampura", "Saket", "Nehru Place", "Lajpat Nagar", "Vasant Kunj", "Janakpuri", "Punjabi Bagh", "Okhla", "Aerocity", "IGI Airport", "Kashmere Gate", "New Delhi Railway Station", "Anand Vihar", "Mayur Vihar", "Preet Vihar", "Dhaula Kuan", "Rajouri Garden", "Chandni Chowk"] },
+  { city: "Noida & Greater Noida", places: ["Noida", "Sector 15", "Sector 16", "Sector 18", "Sector 50", "Sector 51", "Sector 52", "Sector 62", "Sector 63", "Sector 76", "Sector 78", "Sector 93", "Sector 104", "Sector 125", "Sector 127", "Sector 132", "Sector 137", "Sector 142", "Film City", "NSEZ", "Botanical Garden Metro", "Noida City Centre", "Pari Chowk", "Greater Noida", "Greater Noida West", "Knowledge Park"] },
+  { city: "Gurugram", places: ["Gurugram", "Cyber City", "Cyber Hub", "Udyog Vihar", "Golf Course Road", "Golf Course Extension Road", "Sohna Road", "MG Road", "Sector 29", "Sector 44", "Sector 48", "Sector 49", "Sector 54", "Sector 56", "Sector 57", "Millennium City Centre", "IFFCO Chowk", "Rajiv Chowk", "Manesar"] },
+  { city: "Faridabad", places: ["Faridabad", "Neelam Chowk Ajronda", "Badarpur Border", "Sector 12", "Sector 15", "Sector 16", "Sector 21C", "Sector 28", "Sector 37", "NIT Faridabad", "Surajkund", "Bata Chowk", "Ballabgarh", "Old Faridabad"] },
+  { city: "Ghaziabad", places: ["Ghaziabad", "Indirapuram", "Vaishali", "Kaushambi", "Raj Nagar Extension", "Raj Nagar", "Crossings Republik", "Ghaziabad Junction", "Mohan Nagar", "Sahibabad", "Vasundhara", "Modinagar"] },
+  { city: "Delhi NCR", places: ["Bahadurgarh", "Sonipat", "Kundli", "Bhiwadi", "Hapur"] },
 ];
 
+const popularRoutes: SearchPreset[] = [
+  { origin: "Noida Sector 62", destination: "Cyber City" },
+  { origin: "Dwarka Sector 21", destination: "Nehru Place" },
+  { origin: "Indirapuram", destination: "Connaught Place (CP)" },
+  { origin: "Faridabad Sector 15", destination: "Saket" },
+];
+
+type IconName = "car" | "scooter" | "shield" | "route" | "arrow" | "pin" | "menu" | "close" | "check" | "clock" | "users" | "refresh" | "mail" | "arrowLeft" | "camera" | "building" | "chart" | "alert";
+
+function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: string }) {
+  const paths: Record<IconName, ReactNode> = {
+    car: <><path d="m5 11 1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11" /><path d="M3 11h18v7H3z" /><path d="M6 18v2m12-2v2M6 14h.01M18 14h.01" /></>,
+    scooter: <><circle cx="7" cy="18" r="2" /><circle cx="18" cy="18" r="2" /><path d="M8 18h6l-2-7h4l2 7M11 11H8l-1 4h3m8-4 2-3" /></>,
+    shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z" /><path d="m9 12 2 2 4-4" /></>,
+    route: <><circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M8 19h2a4 4 0 0 0 4-4V9a4 4 0 0 1 4-4" /></>,
+    arrow: <><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></>,
+    arrowLeft: <><path d="M19 12H5" /><path d="m11 18-6-6 6-6" /></>,
+    pin: <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
+    menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
+    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+    check: <><path d="m5 12 4.5 4.5L19 7" /></>,
+    clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+    users: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a5.5 5.5 0 0 1 3.5 5.5" /></>,
+    refresh: <><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8" /><path d="M4 4v4h4" /><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16" /><path d="M20 20v-4h-4" /></>,
+    mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>,
+    camera: <><path d="M4 8h3l1.5-2h7L17 8h3v11H4z" /><circle cx="12" cy="13.5" r="3" /></>,
+    building: <><path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16" /><path d="M16 9h2a2 2 0 0 1 2 2v10M8 7h4M8 11h4M8 15h4M2 21h20" /></>,
+    chart: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>,
+    alert: <><path d="M12 3 2 20h20L12 3Z" /><path d="M12 9v5M12 17h.01" /></>,
+  };
+  return <svg aria-hidden="true" focusable="false" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
+}
+
 async function api(path: string, options: RequestInit = {}) {
-  const token = localStorage.getItem(tokenKey);
   const isFormData = options.body instanceof FormData;
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
       ...options,
+      credentials: "same-origin",
       headers: {
         ...(!isFormData ? { "Content-Type": "application/json" } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...options.headers,
       },
     });
@@ -75,13 +256,17 @@ async function api(path: string, options: RequestInit = {}) {
 
 function App() {
   const [page, setPage] = useState<Page>("home");
+  const [searchPreset, setSearchPreset] = useState<SearchPreset | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [otpChallenge, setOtpChallenge] = useState<{ challenge_id: number; dev_code?: string } | null>(null);
+  const [resendSeconds, setResendSeconds] = useState(0);
   const [signupName, setSignupName] = useState("");
   const [signupPhone, setSignupPhone] = useState("");
   const [signupEmail, setSignupEmail] = useState("");
+  const [signupCompany, setSignupCompany] = useState("");
+  const [signupWantsDriver, setSignupWantsDriver] = useState(false);
   const [authPassword, setAuthPassword] = useState("");
   const [signupCode, setSignupCode] = useState("");
   const [verifiedSignupPhone, setVerifiedSignupPhone] = useState("");
@@ -89,23 +274,100 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: NoticeTone } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const pendingPage = useRef<Page | null>(null);
   const setMessage = useCallback((text: string, tone: NoticeTone = "success") => {
     setNotice({ text, tone });
   }, []);
   const validSignupPhone = /^[6-9]\d{9}$/.test(signupPhone);
-  const validSignupPassword = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9]).{8,128}$/.test(authPassword);
+  const passwordRequirements = [
+    { label: "At least 8 characters", met: authPassword.length >= 8 },
+    { label: "One uppercase letter", met: /[A-Z]/.test(authPassword) },
+    { label: "One lowercase letter", met: /[a-z]/.test(authPassword) },
+    { label: "One special character (for example !@#)", met: /[^A-Za-z0-9]/.test(authPassword) },
+  ];
+  const validSignupPassword = passwordRequirements.every((requirement) => requirement.met);
   const validSignupEmail = !signupEmail || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(signupEmail);
   const signupReady = signupName.trim().length >= 2 && validSignupPhone && validSignupPassword
-    && validSignupEmail && verifiedSignupPhone === signupPhone;
+    && validSignupEmail && verifiedSignupPhone === signupPhone && !!signupCompany;
 
   useEffect(() => {
-    if (localStorage.getItem(tokenKey)) {
-      api("/auth/me").then(setUser).catch(() => {
-        localStorage.removeItem(tokenKey);
-        setMessage("Your session expired. Please sign in again.", "info");
-      });
+    api("/auth/session").then((session) => {
+      if (session.user) setUser(session.user);
+    }).catch(() => {
+      // The public pages still work when the API is offline; errors show when a request needs it.
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!notice || notice.tone === "error") return;
+    const timer = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!resendSeconds) return;
+    const timer = window.setTimeout(() => setResendSeconds((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendSeconds]);
+
+  useEffect(() => {
+    if (!authOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAuthOpen(false);
+        setAuthError("");
+        setAuthPassword("");
+      }
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [authOpen]);
+
+  function resetSignup() {
+    setOtpChallenge(null);
+    setResendSeconds(0);
+    setSignupName("");
+    setSignupPhone("");
+    setSignupEmail("");
+    setSignupCompany("");
+    setSignupWantsDriver(false);
+    setSignupCode("");
+    setVerifiedSignupPhone("");
+  }
+
+  function openAuth(mode: "login" | "register") {
+    resetSignup();
+    setAuthMode(mode);
+    setAuthPassword("");
+    setAuthError("");
+    setAuthOpen(true);
+  }
+
+  function closeAuth() {
+    setAuthOpen(false);
+    setAuthError("");
+    setAuthPassword("");
+    resetSignup();
+  }
+
+  function finishAuth(nextUser: User, redirect?: Page) {
+    setUser(nextUser);
+    setAuthOpen(false);
+    setAuthPassword("");
+    setAuthError("");
+    resetSignup();
+    const target = pendingPage.current ?? redirect;
+    pendingPage.current = null;
+    if (target) {
+      setPage(target);
+      window.scrollTo({ top: 0 });
     }
-  }, [setMessage]);
+  }
 
   async function authenticate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -120,9 +382,7 @@ function App() {
           password: form.get("password"),
         }),
       });
-      localStorage.setItem(tokenKey, body.access_token);
-      setUser(body.user);
-      setAuthOpen(false);
+      finishAuth(body.user);
       setMessage("Signed in.");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed");
@@ -141,6 +401,7 @@ function App() {
         body: JSON.stringify({ phone: signupPhone }),
       });
       setOtpChallenge(body);
+      setResendSeconds(60);
       setSignupCode("");
       setVerifiedSignupPhone("");
     } catch (error) {
@@ -176,6 +437,7 @@ function App() {
         method: "POST",
         body: JSON.stringify({ challenge_id: otpChallenge.challenge_id }),
       }));
+      setResendSeconds(60);
       setSignupCode("");
       setVerifiedSignupPhone("");
     } catch (error) {
@@ -195,23 +457,15 @@ function App() {
         method: "POST",
         body: JSON.stringify({
           challenge_id: otpChallenge.challenge_id,
-          name: signupName,
-          email: signupEmail || null,
+          name: signupName.trim(),
+          email: signupEmail.trim() || null,
           phone: signupPhone,
           password: authPassword,
+          company: signupCompany,
         }),
       });
-      localStorage.setItem(tokenKey, body.access_token);
-      setUser(body.user);
-      setAuthOpen(false);
-      setOtpChallenge(null);
-      setSignupName("");
-      setSignupPhone("");
-      setSignupEmail("");
-      setAuthPassword("");
-      setSignupCode("");
-      setVerifiedSignupPhone("");
-      setMessage("Account created. Welcome to CommuteCircle.");
+      finishAuth(body.user, signupWantsDriver ? "profile" : undefined);
+      setMessage(signupWantsDriver ? "Account created. Complete your driver setup in Profile." : "Account created. Welcome to CommuteCircle.");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not create account");
     } finally {
@@ -219,91 +473,126 @@ function App() {
     }
   }
 
-  function resetSignup() {
-    setOtpChallenge(null);
-    setSignupName("");
-    setSignupPhone("");
-    setSignupEmail("");
-    setAuthPassword("");
-    setSignupCode("");
-    setVerifiedSignupPhone("");
-  }
-
-  function openAuth(mode: "login" | "register") {
-    resetSignup();
-    setAuthMode(mode);
-    setAuthError("");
-    setAuthOpen(true);
-  }
-
-  function logout() {
-    localStorage.removeItem(tokenKey);
+  async function logout() {
+    let logoutError: string | null = null;
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } catch (error) {
+      logoutError = error instanceof Error ? error.message : "Could not end your session";
+    }
     setUser(null);
     setPage("home");
+    setSearchPreset(null);
     setMobileMenuOpen(false);
-    setNotice(null);
+    setNotice(logoutError ? { text: logoutError, tone: "error" } : null);
   }
 
-  function navigate(next: Page) {
+  function navigate(next: Page, preset?: SearchPreset) {
     setMobileMenuOpen(false);
     if (!user && ["offer", "dashboard", "profile", "admin"].includes(next)) {
-      setAuthMode("login");
-      setAuthOpen(true);
+      pendingPage.current = next;
+      openAuth("login");
       return;
     }
+    setNotice(null);
+    if (next === "find") setSearchPreset(preset ?? null);
     setPage(next);
+    window.scrollTo({ top: 0 });
+  }
+
+  function goHome() {
+    setNotice(null);
+    setMobileMenuOpen(false);
+    setPage("home");
+    window.scrollTo({ top: 0 });
   }
 
   return (
-    <div className="min-h-screen bg-[#f5f8f6] text-[#17241f]">
-      <header className="sticky top-0 z-20 border-b border-[#e4ebe6] bg-white/95 backdrop-blur">
-        <nav className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
-          <button onClick={() => { setPage("home"); setMobileMenuOpen(false); }} className="brand-type flex items-center gap-2.5 text-xl font-extrabold tracking-tight">
-            <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#e6f5eb] text-sm font-black text-[#14764e]">C</span>
-            <span>Commute<span className="text-[#16865d]">Circle</span></span>
+    <div className="flex min-h-screen flex-col bg-[#f7f8f4] text-[#172b23]">
+      <header className="site-header sticky top-0 z-30 border-b border-[#e1e9e3] bg-white/95 backdrop-blur-xl">
+        <nav aria-label="Main navigation" className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:py-4">
+          <button onClick={goHome} className="brand-type flex items-center gap-3 text-lg font-extrabold tracking-tight" aria-label="CommuteCircle home">
+            <span className="grid h-10 w-10 place-items-center rounded-2xl bg-[#e8f4eb] text-[#126b4b] shadow-sm"><Icon name="route" className="h-6 w-6" /></span>
+            <span>Commute<span className="text-[#16845c]">Circle</span><span className="ml-2 hidden text-[10px] font-bold uppercase tracking-[0.16em] text-[#73867b] sm:inline">Delhi NCR</span></span>
           </button>
-          <button type="button" aria-label={mobileMenuOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="grid h-10 w-10 place-items-center rounded-xl border border-[#dce6df] text-lg text-[#31443a] md:hidden">
-            {mobileMenuOpen ? "×" : "☰"}
+          <button type="button" aria-label={mobileMenuOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="grid h-10 w-10 place-items-center rounded-xl border border-[#dce6df] text-[#31443a] transition hover:bg-[#f1f6f2] md:hidden">
+            <Icon name={mobileMenuOpen ? "close" : "menu"} />
           </button>
-          <div className={`${mobileMenuOpen ? "flex" : "hidden"} w-full flex-col items-stretch gap-1 border-t border-[#edf1ee] pt-3 text-sm font-semibold text-slate-600 md:flex md:w-auto md:flex-row md:items-center md:gap-1 md:border-0 md:pt-0`}>
-            <button onClick={() => { setPage("home"); setMobileMenuOpen(false); }} className={`rounded-lg px-3 py-2 text-left hover:bg-[#f1f6f2] hover:text-[#14764e] md:text-center ${page === "home" ? "text-[#14764e]" : ""}`}>Home</button>
-            <button onClick={() => navigate("find")} className={`rounded-lg px-3 py-2 text-left hover:bg-[#f1f6f2] hover:text-[#14764e] md:text-center ${page === "find" ? "text-[#14764e]" : ""}`}>Find a ride</button>
-            <button onClick={() => navigate("offer")} className={`rounded-lg px-3 py-2 text-left hover:bg-[#f1f6f2] hover:text-[#14764e] md:text-center ${page === "offer" ? "text-[#14764e]" : ""}`}>Offer a ride</button>
+          <div className={`${mobileMenuOpen ? "flex" : "hidden"} w-full flex-col items-stretch gap-1 border-t border-[#edf1ee] pt-3 text-sm font-semibold text-[#55675d] md:flex md:w-auto md:flex-row md:items-center md:gap-1 md:border-0 md:pt-0`}>
+            <button onClick={goHome} aria-current={page === "home" ? "page" : undefined} className={`nav-link ${page === "home" ? "nav-link-active" : ""}`}>Home</button>
+            <button onClick={() => navigate("find")} aria-current={page === "find" ? "page" : undefined} className={`nav-link ${page === "find" ? "nav-link-active" : ""}`}><Icon name="route" className="h-4 w-4" />Find a ride</button>
+            <button onClick={() => navigate("offer")} aria-current={page === "offer" ? "page" : undefined} className={`nav-link ${page === "offer" ? "nav-link-active" : ""}`}><Icon name="car" className="h-4 w-4" />Offer a ride</button>
             {user && <>
-              <button onClick={() => navigate("dashboard")} className="rounded-lg px-3 py-2 text-left hover:bg-[#f1f6f2] hover:text-[#14764e] md:text-center">My rides</button>
-              <button onClick={() => navigate("profile")} className="rounded-lg px-3 py-2 text-left hover:bg-[#f1f6f2] hover:text-[#14764e] md:text-center">Profile</button>
-              {user.role === "admin" && <button onClick={() => navigate("admin")} className="rounded-lg px-3 py-2 text-left hover:bg-[#f1f6f2] hover:text-[#14764e] md:text-center">Admin</button>}
-              <button onClick={logout} className="mt-1 rounded-xl border border-[#dce6df] px-4 py-2 text-left text-[#31443a] hover:bg-[#f1f6f2] md:ml-1 md:mt-0 md:text-center">Log out</button>
+              <button onClick={() => navigate("dashboard")} aria-current={page === "dashboard" ? "page" : undefined} className={`nav-link ${page === "dashboard" ? "nav-link-active" : ""}`}>My rides</button>
+              <button onClick={() => navigate("profile")} aria-current={page === "profile" ? "page" : undefined} className={`nav-link ${page === "profile" ? "nav-link-active" : ""}`}>Profile</button>
+              {user.role === "admin" && <button onClick={() => navigate("admin")} aria-current={page === "admin" ? "page" : undefined} className={`nav-link ${page === "admin" ? "nav-link-active" : ""}`}>Admin</button>}
+              <span className="mt-1 flex items-center gap-2 border-t border-[#edf1ee] px-3 py-2 text-sm font-bold text-[#31443a] md:ml-2 md:mt-0 md:border-l md:border-t-0 md:pl-4">
+                {user.photo_url ? <img src={user.photo_url} alt={`${user.name} profile photo`} className="h-9 w-9 shrink-0 rounded-full border border-[#d6e5db] object-cover" /> : <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#e3f2e8] text-xs font-extrabold text-[#126b4b]">{user.name.trim().charAt(0).toUpperCase()}</span>}
+                <span className="max-w-36 truncate">{user.name}</span>
+              </span>
+              <button onClick={logout} className="mt-1 rounded-xl border border-[#dce6df] px-4 py-2 text-left text-[#31443a] transition hover:bg-[#f1f6f2] md:ml-1 md:mt-0 md:text-center">Log out</button>
             </>}
-            {!user && <button onClick={() => { openAuth("login"); setMobileMenuOpen(false); }} className="mt-1 rounded-xl bg-[#173b2b] px-5 py-2.5 text-white shadow-sm hover:bg-[#20513a] md:ml-2 md:mt-0">Sign in</button>}
+            {!user && <div className="mt-1 flex flex-col gap-2 sm:flex-row md:ml-2 md:mt-0">
+              <button onClick={() => { setMobileMenuOpen(false); openAuth("login"); }} className="btn btn-outline btn-sm">Sign in</button>
+              <button onClick={() => { setMobileMenuOpen(false); openAuth("register"); }} className="btn btn-primary btn-sm">Create account</button>
+            </div>}
           </div>
         </nav>
       </header>
 
-      {notice && <div className="mx-auto mt-4 max-w-7xl px-4 sm:px-6">
-        <div role={notice.tone === "error" ? "alert" : "status"} className={`flex items-start justify-between gap-4 rounded-xl border px-4 py-3 text-sm ${notice.tone === "error" ? "border-rose-200 bg-rose-50 text-rose-900" : notice.tone === "info" ? "border-sky-200 bg-sky-50 text-sky-900" : "border-[#cce8d6] bg-[#edfaf1] text-[#145b3b]"}`}>
+      {notice && <div className="mx-auto mt-4 w-full max-w-7xl px-4 sm:px-6">
+        <div role={notice.tone === "error" ? "alert" : "status"} className={`flex items-start justify-between gap-4 rounded-xl border px-4 py-3 text-sm shadow-sm ${notice.tone === "error" ? "border-rose-200 bg-rose-50 text-rose-900" : notice.tone === "info" ? "border-sky-200 bg-sky-50 text-sky-900" : "border-[#cce8d6] bg-[#edfaf1] text-[#145b3b]"}`}>
           <span>{notice.text}</span><button aria-label="Dismiss message" onClick={() => setNotice(null)} className="shrink-0 rounded px-2 font-bold opacity-70 hover:opacity-100">×</button>
         </div>
       </div>}
 
       {page === "home" && <Home navigate={navigate} />}
-      {page === "find" && <FindRide user={user} setMessage={setMessage} />}
-      {page === "offer" && <OfferRide user={user} setMessage={setMessage} />}
-      {page === "dashboard" && <Dashboard setMessage={setMessage} />}
+      {page === "find" && <FindRide user={user} setMessage={setMessage} navigate={navigate} openAuth={openAuth} preset={searchPreset} />}
+      {page === "offer" && <OfferRide user={user} setMessage={setMessage} navigate={navigate} />}
+      {page === "dashboard" && <Dashboard setMessage={setMessage} navigate={navigate} />}
       {page === "profile" && <Profile user={user} setUser={setUser} setMessage={setMessage} />}
       {page === "admin" && <Admin setMessage={setMessage} />}
 
+      <footer className="site-footer mt-auto bg-[#10291f] text-white">
+        <div className="mx-auto grid max-w-7xl gap-10 px-5 py-12 sm:px-6 md:grid-cols-[1.3fr_0.8fr_1fr] md:py-14">
+          <div>
+            <div className="flex items-center gap-3 text-lg font-extrabold"><span className="grid h-10 w-10 place-items-center rounded-2xl bg-white/10 text-[#a6e5bb]"><Icon name="route" /></span><span>Commute<span className="text-[#8fe2ae]">Circle</span></span></div>
+            <p className="mt-4 max-w-sm text-sm leading-6 text-[#c5d5ca]">A better everyday commute starts with a trusted ride and a little company along the way.</p>
+            <p className="mt-4 flex items-center gap-2 text-xs font-semibold text-[#a6e5bb]"><Icon name="pin" className="h-4 w-4" /> Delhi NCR · India</p>
+          </div>
+          <div>
+            <h2 className="text-sm font-bold uppercase tracking-[0.14em] text-[#a6e5bb]">Explore</h2>
+            <div className="mt-4 grid justify-items-start gap-3 text-sm text-[#e2ebe5]">
+              <button onClick={() => navigate("find")} className="footer-link">Find a ride</button>
+              <button onClick={() => navigate("offer")} className="footer-link">Offer a ride</button>
+              <button onClick={() => user ? navigate("profile") : openAuth("register")} className="footer-link">{user ? "Your profile" : "Create an account"}</button>
+            </div>
+          </div>
+          <div>
+            <h2 className="text-sm font-bold uppercase tracking-[0.14em] text-[#a6e5bb]">Built around trust</h2>
+            <p className="mt-4 text-sm leading-6 text-[#c5d5ca]">Verified workplaces, reviewed driver documents, and precise pickup details shared only after a booking is accepted.</p>
+            <a className="mt-4 inline-block text-xs text-[#b8c9bf] underline decoration-white/30 underline-offset-4 hover:text-white" href="https://unsplash.com/license" target="_blank" rel="noreferrer">Photo credits · Unsplash</a>
+          </div>
+        </div>
+        <div className="border-t border-white/10">
+          <div className="mx-auto flex max-w-7xl flex-col gap-2 px-5 py-4 text-xs text-[#b8c9bf] sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <span>© {new Date().getFullYear()} CommuteCircle</span>
+            <span>Share the journey. Make the everyday lighter.</span>
+          </div>
+        </div>
+      </footer>
+
       {authOpen && (
-        <div className="fixed inset-0 z-50 grid items-start overflow-y-auto bg-slate-950/60 px-4 py-4 sm:place-items-center sm:py-8">
-          <form onSubmit={authMode === "register" ? createAccount : authenticate} className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl sm:p-8">
+        <div className="fixed inset-0 z-50 grid items-start overflow-y-auto bg-slate-950/60 px-4 py-4 backdrop-blur-sm sm:place-items-center sm:py-8" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAuth(); }}>
+          <form role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title" onSubmit={authMode === "register" ? createAccount : authenticate} className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl sm:p-8">
             <div className="mb-6 flex items-center justify-between">
-              <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">CommuteCircle</p><h2 className="mt-2 text-2xl font-bold">{authMode === "login" ? "Welcome back" : "Create your account"}</h2></div>
-              <button type="button" onClick={() => { setAuthOpen(false); resetSignup(); }} className="text-slate-400">Close</button>
+              <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">CommuteCircle</p><h2 id="auth-dialog-title" className="mt-2 text-2xl font-bold">{authMode === "login" ? "Welcome back" : "Create your account"}</h2></div>
+              <button type="button" aria-label="Close dialog" onClick={closeAuth} className="grid h-10 w-10 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Icon name="close" /></button>
             </div>
             {authError && <p role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{authError}</p>}
             {authMode === "register" && <>
               <label className="block text-sm font-semibold">Full name
-                <input name="name" autoComplete="name" required minLength={2} value={signupName} onChange={(event) => setSignupName(event.target.value)} className="input mt-2" />
+                <input name="name" autoComplete="name" autoFocus required minLength={2} value={signupName} onChange={(event) => setSignupName(event.target.value)} className="input mt-2" />
               </label>
               <label className="mt-4 block text-sm font-semibold">Mobile number
                 <div className="input mt-2 flex items-center gap-3">
@@ -313,6 +602,7 @@ function App() {
                     setSignupPhone(phone);
                     if (phone !== signupPhone) {
                       setOtpChallenge(null);
+                      setResendSeconds(0);
                       setSignupCode("");
                       setVerifiedSignupPhone("");
                     }
@@ -320,34 +610,53 @@ function App() {
                 </div>
                 <span className="mt-1 block text-xs font-normal text-slate-500">Enter your 10-digit Indian mobile number. We’ll send a verification code by SMS.</span>
               </label>
-              <button type="button" disabled={!validSignupPhone || authLoading || !!otpChallenge} onClick={sendSignupCode} className="mt-3 rounded-lg border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="button" disabled={!validSignupPhone || authLoading || !!otpChallenge} onClick={sendSignupCode} className="btn btn-soft btn-sm mt-3">
                 {authLoading ? "Please wait..." : otpChallenge ? "OTP sent" : "Send OTP"}
               </button>
               {otpChallenge && <>
-                {verifiedSignupPhone === signupPhone ? <p role="status" className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Mobile number verified</p> : <>
+                {verifiedSignupPhone === signupPhone ? <p role="status" className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800"><Icon name="check" className="h-4 w-4" />Mobile number verified</p> : <>
                   <p className="mt-3 text-sm text-slate-600">Enter the 6-digit code sent to +91 {signupPhone}. It expires in 5 minutes.</p>
                   {otpChallenge.dev_code && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">Local development code: <strong>{otpChallenge.dev_code}</strong></p>}
                   <div className="mt-3 flex gap-2">
                     <input name="signup-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={signupCode} onChange={(event) => setSignupCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" aria-label="SMS verification code" className="input min-w-0 text-center tracking-[0.3em]" />
-                    <button type="button" disabled={signupCode.length !== 6 || authLoading} onClick={verifySignup} className="shrink-0 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                    <button type="button" disabled={signupCode.length !== 6 || authLoading} onClick={verifySignup} className="btn btn-emerald btn-sm shrink-0">
                       {authLoading ? "Verifying..." : "Verify OTP"}
                     </button>
                   </div>
-                  <button type="button" disabled={authLoading} onClick={resendSignupCode} className="mt-3 text-sm font-semibold text-emerald-700 disabled:opacity-50">Resend OTP</button>
+                  <button type="button" disabled={authLoading || resendSeconds > 0} onClick={resendSignupCode} className="mt-3 text-sm font-semibold text-emerald-700 disabled:opacity-50">{resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : "Resend OTP"}</button>
                 </>}
               </>}
+              <label className="mt-4 block text-sm font-semibold">Company
+                <select name="company" required value={signupCompany} onChange={(event) => setSignupCompany(event.target.value)} className="input mt-2">
+                  <option value="">Select your company</option>
+                  {companies.map((company) => <option key={company.name} value={company.name}>{company.name}</option>)}
+                </select>
+                <span className="mt-1 block text-xs font-normal text-slate-500">Used for workplace verification. Drivers must verify their work email.</span>
+              </label>
               <label className="mt-4 block text-sm font-semibold">Email address <span className="font-normal text-slate-500">(optional)</span>
                 <input name="email" type="email" autoComplete="email" value={signupEmail} onChange={(event) => setSignupEmail(event.target.value)} className="input mt-2" />
                 <span className="mt-1 block text-xs font-normal text-slate-500">You can add an email later. Email verification is optional.</span>
               </label>
+              <label className="mt-4 flex items-start gap-3 rounded-xl border border-[#dce6df] bg-[#f7faf8] p-3 text-sm font-semibold">
+                <input type="checkbox" checked={signupWantsDriver} onChange={(event) => setSignupWantsDriver(event.target.checked)} className="mt-0.5 h-4 w-4 accent-[#16845c]" />
+                <span>I also want to offer rides as a driver
+                  <span className="mt-1 block text-xs font-normal text-slate-500">You will add your vehicle and driving licence after signup. Workplace verification is required.</span>
+                </span>
+              </label>
             </>}
-            {authMode === "login" && <label className="block text-sm font-semibold">Phone number or email<input name="identifier" autoComplete="username" required className="input mt-2" /></label>}
+            {authMode === "login" && <label className="block text-sm font-semibold">Phone number or email<input name="identifier" autoComplete="username" autoFocus required className="input mt-2" /></label>}
             <label className="mt-4 block text-sm font-semibold">Password
-              <input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input mt-2" />
-              {authMode === "register" && <span className="mt-1 block text-xs font-normal text-slate-500">At least 8 characters, including uppercase, lowercase, and a special character.</span>}
+              <input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} maxLength={128} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input mt-2" />
             </label>
-            <button disabled={authLoading || (authMode === "register" && !signupReady)} className="mt-6 w-full rounded-xl bg-emerald-600 px-4 py-3 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}</button>
-            <button type="button" onClick={() => openAuth(authMode === "login" ? "register" : "login")} className="mt-4 w-full text-sm text-emerald-700">
+            {authMode === "register" && <ul aria-label="Password requirements" aria-live="polite" className="mt-2 grid gap-1 text-xs">
+              {passwordRequirements.map((requirement) => <li key={requirement.label} className={requirement.met ? "font-medium text-emerald-700" : "text-slate-500"}>
+                <span aria-hidden="true" className="mr-2">{requirement.met ? "✓" : "○"}</span>{requirement.label}
+              </li>)}
+            </ul>}
+            <button disabled={authLoading || (authMode === "register" && !signupReady)} className="btn btn-emerald mt-6 w-full py-3">
+              {authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}
+            </button>
+            <button type="button" onClick={() => openAuth(authMode === "login" ? "register" : "login")} className="mt-4 w-full text-sm font-semibold text-emerald-700">
               {authMode === "login" ? "New to CommuteCircle? Create an account" : "Already have an account? Sign in"}
             </button>
           </form>
@@ -357,62 +666,146 @@ function App() {
   );
 }
 
-function Home({ navigate }: { navigate: (page: Page) => void }) {
+function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => void }) {
   return (
     <main>
       <section className="hero-shell text-white">
-        <div className="relative z-10 mx-auto grid max-w-7xl items-center gap-14 px-6 py-16 md:grid-cols-[1.05fr_0.95fr] md:py-24">
+        <div className="relative z-10 mx-auto grid max-w-7xl items-center gap-12 px-5 py-14 sm:px-6 md:grid-cols-[1fr_1.05fr] md:gap-10 md:py-20 lg:py-24">
           <div className="max-w-2xl">
-            <p className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold uppercase tracking-[0.16em] text-[#a6e5bb]"><span className="h-2 w-2 rounded-full bg-[#63d28f]" /> Commutes, made more human</p>
-            <h1 className="mt-7 text-5xl font-extrabold leading-[1.08] tracking-[-0.045em] md:text-[4.3rem]">Your way to work,<br /><span className="text-[#8fe2ae]">together.</span></h1>
-            <p className="mt-6 max-w-xl text-lg leading-8 text-[#d0ddd5]">Find trusted coworkers heading your way. Share the ride, split the journey, and make the daily commute feel a little lighter.</p>
-            <div className="mt-9 flex flex-wrap gap-3">
-              <button onClick={() => navigate("find")} className="rounded-xl bg-[#a4edbd] px-6 py-3.5 font-bold text-[#103b28] shadow-lg shadow-black/10 hover:bg-[#bcf4cd]">Find your ride <span aria-hidden="true">→</span></button>
-              <button onClick={() => navigate("offer")} className="rounded-xl border border-white/25 bg-white/[0.04] px-6 py-3.5 font-bold text-white hover:bg-white/10">Offer a seat</button>
+            <p className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.07] px-3.5 py-2 text-xs font-bold uppercase tracking-[0.16em] text-[#b3ebc3]"><span className="h-2 w-2 rounded-full bg-[#6bdf9c]" /> For the way Delhi NCR moves</p>
+            <h1 className="mt-7 text-[2.6rem] font-extrabold leading-[1.06] tracking-[-0.045em] sm:text-5xl md:text-[4rem] lg:text-[4.5rem]">Better commutes<br />happen <span className="text-[#8fe2ae]">together.</span></h1>
+            <p className="mt-6 max-w-xl text-base leading-7 text-[#d4e0d8] sm:text-lg sm:leading-8">Find a trusted carpool or two-wheeler ride with people travelling your way. Less time going solo, more room for a good day.</p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <button onClick={() => navigate("find")} className="btn btn-lg border-0 bg-[#a4edbd] font-bold text-[#103b28] shadow-lg shadow-black/10 hover:bg-[#bcf4cd]">Find a ride <Icon name="arrow" className="h-4 w-4" /></button>
+              <button onClick={() => navigate("offer")} className="btn btn-lg border border-white/25 bg-white/[0.06] font-bold text-white hover:bg-white/10"><Icon name="car" className="h-5 w-5" /> Offer a seat</button>
             </div>
-            <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm text-[#d0ddd5]">
-              <span className="flex items-center gap-2"><span className="text-[#8fe2ae]">✓</span> Workplace verified</span>
-              <span className="flex items-center gap-2"><span className="text-[#8fe2ae]">✓</span> Driver approved</span>
-              <span className="flex items-center gap-2"><span className="text-[#8fe2ae]">✓</span> You choose your ride</span>
+            <div className="mt-8 flex flex-wrap gap-x-5 gap-y-3 text-sm text-[#d0ddd5]">
+              <span className="inline-flex items-center gap-2"><Icon name="shield" className="h-4 w-4 text-[#8fe2ae]" /> Reviewed drivers</span>
+              <span className="inline-flex items-center gap-2"><Icon name="route" className="h-4 w-4 text-[#8fe2ae]" /> Local routes</span>
+              <span className="inline-flex items-center gap-2"><Icon name="scooter" className="h-4 w-4 text-[#8fe2ae]" /> Cars and two-wheelers</span>
             </div>
           </div>
-          <div className="route-card relative mx-auto w-full max-w-[440px] rounded-[1.75rem] bg-white p-5 text-[#17241f] md:mr-2">
-            <div className="flex items-start justify-between gap-4">
-              <div><p className="text-xs font-bold uppercase tracking-[0.14em] text-[#688075]">A better morning starts here</p><h2 className="mt-2 text-2xl font-extrabold">Your commute, connected.</h2></div>
-              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[#e8f6ed] text-lg text-[#16865d]">↗</span>
-            </div>
-            <div className="mt-6 rounded-2xl bg-[#f4f8f5] p-4">
-              <div className="flex items-center justify-between"><span className="text-sm font-bold">Morning commute</span><span className="rounded-full bg-[#e4f5ea] px-2.5 py-1 text-[11px] font-bold text-[#176943]">VERIFIED RIDERS</span></div>
-              <div className="mt-5 grid grid-cols-[24px_1fr_auto] items-center gap-x-3 gap-y-4">
-                <span className="z-10 mx-auto h-3 w-3 rounded-full border-[3px] border-[#178254] bg-white" />
-                <div><p className="text-xs text-[#688075]">PICKUP</p><p className="mt-0.5 font-bold">North Park</p></div><span className="text-xs font-semibold text-[#688075]">8:10 AM</span>
-                <span className="relative mx-auto h-8 w-px bg-[#a8c9b5]" />
-                <div className="col-span-2 text-xs text-[#688075]">A few familiar faces, one shared route</div>
-                <span className="z-10 mx-auto h-3 w-3 rounded-full bg-[#178254]" />
-                <div><p className="text-xs text-[#688075]">DESTINATION</p><p className="mt-0.5 font-bold">Central Office</p></div><span className="text-xs font-semibold text-[#688075]">8:35 AM</span>
+          <div className="mx-auto w-full max-w-[600px] md:ml-auto">
+            <figure className="hero-photo relative overflow-hidden rounded-[2rem] shadow-2xl shadow-black/30">
+              <img src="/images/commute-hero.jpg" alt="Driver heading to work through the city at dusk" fetchPriority="high" className="h-[260px] w-full object-cover sm:h-[340px] lg:h-[380px]" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#08170f]/90 via-[#08170f]/25 to-transparent" />
+              <figcaption className="absolute inset-x-0 bottom-0 p-6 sm:p-8">
+                <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/30 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur"><Icon name="pin" className="h-4 w-4 text-[#a6e5bb]" /> Across Delhi NCR</span>
+                <h2 className="mt-3 max-w-md text-2xl font-bold leading-tight text-white sm:text-3xl">Same direction.<br />A better ride.</h2>
+                <p className="mt-2 max-w-sm text-sm leading-6 text-white/85">Choose your route, check the details, and request a seat when it feels right.</p>
+              </figcaption>
+            </figure>
+            <div className="ride-photo-card mt-4 grid gap-3 sm:grid-cols-2">
+              <div className="flex items-center gap-3 rounded-2xl border border-[#dfe8e2] bg-white p-3 text-[#172b23] shadow-lg shadow-black/10">
+                <img src="/images/commute-car.jpg" alt="Driver at the wheel of a car" loading="lazy" className="h-16 w-20 shrink-0 rounded-xl object-cover" />
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#16845c]"><Icon name="car" className="h-4 w-4" /> Four-wheeler</p>
+                  <p className="mt-1 text-sm font-bold leading-snug">Carpool to work</p>
+                  <p className="mt-0.5 text-xs text-[#687a70]">4, 6, or 7 seats</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 rounded-2xl border border-[#dfe8e2] bg-white p-3 text-[#172b23] shadow-lg shadow-black/10">
+                <img src="/images/commute-two-wheeler.jpg" alt="Scooter on a Delhi road" loading="lazy" className="h-16 w-20 shrink-0 rounded-xl object-cover" />
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#16845c]"><Icon name="scooter" className="h-4 w-4" /> Two-wheeler</p>
+                  <p className="mt-1 text-sm font-bold leading-snug">A lighter ride</p>
+                  <p className="mt-0.5 text-xs text-[#687a70]">Quick and easy</p>
+                </div>
               </div>
             </div>
-            <div className="mt-4 flex items-center justify-between rounded-2xl border border-[#e4ebe6] px-4 py-3.5">
-              <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-full bg-[#e9f2eb] text-sm font-bold text-[#286344]">AM</span><div><p className="text-sm font-bold">Alex M.</p><p className="text-xs text-[#688075]">Verified commuter · 4 seats</p></div></div>
-              <span className="rounded-lg bg-[#edf7ef] px-3 py-2 text-xs font-bold text-[#176943]">View rides</span>
-            </div>
-            <p className="mt-4 text-center text-xs text-[#7b8c83]">Your workplace circle. Your everyday route.</p>
           </div>
         </div>
       </section>
-      <section className="mx-auto max-w-7xl px-6 py-16 md:py-20">
-        <div className="mx-auto max-w-xl text-center"><p className="text-xs font-bold uppercase tracking-[0.18em] text-[#16865d]">Why CommuteCircle</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight md:text-4xl">A commute that works for you.</h2><p className="mt-3 leading-7 text-[#64766c]">Built around your workplace community, with trust and comfort at the centre.</p></div>
+
+      <section className="mx-auto w-full max-w-7xl px-5 py-16 sm:px-6 md:py-20">
+        <div className="mx-auto max-w-2xl text-center"><p className="eyebrow">Commute with confidence</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight sm:text-4xl">A better everyday ride.</h2><p className="mt-3 leading-7 text-[#65766d]">The useful details up front, your choice at every step, and trust built into how rides are shared.</p></div>
         <div className="mt-10 grid gap-5 md:grid-cols-3">
           {[
-            ["01", "People you can trust", "Workplace and driver verification help you ride with confidence."],
-            ["02", "Routes that fit", "Find journeys going your way with flexible departure-time matching."],
-            ["03", "Your ride, your call", "See the details, request a seat, and wait for driver approval."],
-          ].map(([number, title, text]) =>
-            <article key={title} className="soft-card rounded-2xl p-7"><span className="grid h-10 w-10 place-items-center rounded-xl bg-[#e9f6ee] text-xs font-extrabold text-[#16865d]">{number}</span><h3 className="mt-5 text-lg font-extrabold">{title}</h3><p className="mt-2 leading-6 text-[#64766c]">{text}</p></article>
+            { icon: "shield" as const, title: "Safety comes first", text: "Phone-verified accounts, workplace review, and driving-licence checks help make your ride community more trustworthy." },
+            { icon: "route" as const, title: "Find your way", text: "Search practical routes across Delhi, Noida, Gurugram, Faridabad, Ghaziabad, and nearby NCR towns." },
+            { icon: "car" as const, title: "Your seat, your call", text: "Review departure and seat details before requesting. Precise pickup information is shared only after acceptance." },
+          ].map(({ icon, title, text }) =>
+            <article key={title} className="soft-card card p-6 sm:p-7"><span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#e8f4eb] text-[#16845c]"><Icon name={icon} className="h-6 w-6" /></span><h3 className="mt-5 text-lg font-extrabold">{title}</h3><p className="mt-2 leading-6 text-[#65766d]">{text}</p></article>
           )}
         </div>
       </section>
-      <footer className="border-t border-[#e4ebe6] bg-white"><div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-6 text-center text-sm text-[#64766c] sm:flex-row sm:px-6 sm:text-left"><span className="font-bold text-[#31443a]">CommuteCircle</span><span>Same route. Shared ride. Smarter commute.</span></div></footer>
+
+      <section className="border-y border-[#e2e9e3] bg-white">
+        <div className="mx-auto max-w-7xl px-5 py-14 sm:px-6 md:py-16">
+          <div className="mx-auto max-w-2xl text-center"><p className="eyebrow">How it works</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight">Three steps to a shared ride.</h2></div>
+          <ol className="mt-10 grid gap-5 md:grid-cols-3">
+            {[
+              { step: "1", title: "Create your account", text: "Sign up with your mobile number and verify it with a one-time code." },
+              { step: "2", title: "Find or offer a ride", text: "Search by route and time, or register your vehicle to offer spare seats." },
+              { step: "3", title: "Confirm and go", text: "Accept the booking, share pickup details, and travel together." },
+            ].map(({ step, title, text }) =>
+              <li key={step} className="relative rounded-2xl border border-[#e2e9e3] bg-[#fbfcfa] p-6">
+                <span className="grid h-10 w-10 place-items-center rounded-xl bg-[#153f2f] text-sm font-extrabold text-[#a4edbd]">{step}</span>
+                <h3 className="mt-4 text-lg font-extrabold">{title}</h3>
+                <p className="mt-2 text-sm leading-6 text-[#65766d]">{text}</p>
+              </li>
+            )}
+          </ol>
+          <div className="mt-10">
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#70837a]">Popular routes</p>
+            <div className="mt-3 flex flex-wrap gap-2.5">
+              {popularRoutes.map((route) => (
+                <button key={`${route.origin}-${route.destination}`} onClick={() => navigate("find", route)} className="inline-flex items-center gap-2 rounded-full border border-[#dce6df] bg-white px-4 py-2 text-sm font-semibold text-[#31443a] transition hover:border-[#16845c] hover:bg-[#f1f8f3] hover:text-[#126b4b]">
+                  {route.origin} <Icon name="arrow" className="h-3.5 w-3.5" /> {route.destination}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="mx-auto w-full max-w-7xl px-5 py-16 sm:px-6 md:py-20">
+        <div className="grid gap-10 md:grid-cols-[1fr_1fr] md:items-center">
+          <div>
+            <p className="eyebrow">Made for the region</p>
+            <h2 className="mt-3 text-3xl font-extrabold tracking-tight">Your NCR, connected.</h2>
+            <p className="mt-3 max-w-md leading-7 text-[#65766d]">From metro stops to office districts, choose a familiar pickup or enter a nearby landmark.</p>
+            <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {["Delhi", "Noida", "Gurugram", "Faridabad", "Ghaziabad", "Greater Noida"].map((city) => <div key={city} className="flex items-center gap-2.5 rounded-xl border border-[#e3ebe5] bg-white px-3 py-3"><span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#e9f4ec] text-[#16845c]"><Icon name="pin" className="h-4 w-4" /></span><span className="text-sm font-bold text-[#283c32]">{city}</span></div>)}
+            </div>
+            <button onClick={() => navigate("find")} className="btn btn-primary mt-6">Explore local rides <Icon name="arrow" className="h-4 w-4" /></button>
+          </div>
+          <figure className="relative overflow-hidden rounded-[2rem] shadow-xl shadow-black/10">
+            <img src="/images/commute-city.jpg" alt="Commuters on scooters and buses on an Indian city street" loading="lazy" className="h-[300px] w-full object-cover sm:h-[360px]" />
+            <figcaption className="absolute inset-x-4 bottom-4 rounded-2xl bg-white/95 px-4 py-3 text-xs font-semibold text-[#31443a] shadow-lg backdrop-blur sm:inset-x-6 sm:bottom-6">
+              Everyday routes across Delhi, Noida, Gurugram, Faridabad and Ghaziabad.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section className="mx-auto w-full max-w-7xl px-5 pb-16 sm:px-6 md:pb-20">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="eyebrow">Choose your ride</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight">Two ways to share the road.</h2></div><p className="max-w-md text-sm leading-6 text-[#65766d]">Driver onboarding includes vehicle details and a private licence review. Passenger capacity depends on the selected vehicle.</p></div>
+        <div className="mt-8 grid gap-5 md:grid-cols-2">
+          <article className="ride-type-card group overflow-hidden rounded-3xl border border-[#e2e9e3] bg-white">
+            <img src="/images/commute-car.jpg" alt="Driver at the wheel of a car on a city commute" loading="lazy" className="h-52 w-full object-cover transition duration-500 group-hover:scale-[1.02] sm:h-64" />
+            <div className="flex items-start gap-4 p-5 sm:p-6"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[#e8f4eb] text-[#16845c]"><Icon name="car" className="h-6 w-6" /></span><div><h3 className="text-lg font-extrabold">Four-wheelers</h3><p className="mt-1 text-sm leading-6 text-[#65766d]">Choose an approved vehicle with 4, 6, or 7 passenger seats.</p></div></div>
+          </article>
+          <article className="ride-type-card group overflow-hidden rounded-3xl border border-[#e2e9e3] bg-white">
+            <img src="/images/commute-two-wheeler.jpg" alt="Scooter parked on a road in Delhi" loading="lazy" className="h-52 w-full object-cover transition duration-500 group-hover:scale-[1.02] sm:h-64" />
+            <div className="flex items-start gap-4 p-5 sm:p-6"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[#e8f4eb] text-[#16845c]"><Icon name="scooter" className="h-6 w-6" /></span><div><h3 className="text-lg font-extrabold">Two-wheelers</h3><p className="mt-1 text-sm leading-6 text-[#65766d]">Share a two-wheeler ride with the approved two-seat capacity.</p></div></div>
+          </article>
+        </div>
+      </section>
+
+      <section className="mx-auto w-full max-w-7xl px-5 pb-16 sm:px-6 md:pb-20">
+        <div className="overflow-hidden rounded-[2rem] bg-[#10291f] px-6 py-10 text-white sm:px-10 md:flex md:items-center md:justify-between md:gap-8">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#8fe2ae]">Ready when you are</p>
+            <h2 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">Share your next commute.</h2>
+            <p className="mt-2 max-w-lg text-sm leading-6 text-[#c5d5ca]">Find a seat on a route you already take, or offer one to a verified neighbour from your workplace.</p>
+          </div>
+          <div className="mt-6 flex flex-wrap gap-3 md:mt-0 md:shrink-0">
+            <button onClick={() => navigate("find")} className="btn bg-[#a4edbd] font-bold text-[#103b28] hover:bg-[#bcf4cd]">Find a ride</button>
+            <button onClick={() => navigate("offer")} className="btn border border-white/25 text-white hover:bg-white/10">Offer a seat</button>
+          </div>
+        </div>
+      </section>
     </main>
   );
 }
@@ -423,67 +816,192 @@ function LocationInput({
   value,
   onChange,
   required = false,
+  placeholder = "Choose or type a place",
 }: {
   name: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
   required?: boolean;
+  placeholder?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
   const listId = `${name}-locations`;
   const matches = locationGroups.map((group) => ({
     ...group,
     places: group.places.filter((place) => !value || place.toLowerCase().includes(value.toLowerCase())),
   })).filter((group) => group.places.length > 0);
+  const options = matches.flatMap((group) => group.places.map((place) => ({ city: group.city, place })));
+  function choose(place: string) {
+    onChange(place);
+    setOpen(false);
+  }
 
   return (
     <div className="relative">
-      <label htmlFor={`${name}-input`} className="mb-2 block text-sm font-semibold text-[#31443a]">{label}</label>
+      <label htmlFor={`${name}-input`} className="mb-2 inline-flex items-center gap-1.5 text-sm font-semibold text-[#31443a]"><Icon name="pin" className="h-4 w-4 text-[#16845c]" />{label}</label>
       <input
         id={`${name}-input`}
         name={name}
         value={value}
         required={required}
         autoComplete="off"
+        role="combobox"
         aria-autocomplete="list"
         aria-expanded={open}
         aria-controls={listId}
-        onFocus={() => setOpen(true)}
+        aria-activedescendant={open && options[activeIndex] ? `${name}-option-${activeIndex}` : undefined}
+        onFocus={() => { setOpen(true); setActiveIndex(0); }}
         onBlur={() => window.setTimeout(() => setOpen(false), 120)}
         onKeyDown={(event) => {
           if (event.key === "Escape") setOpen(false);
+          if (event.key === "ArrowDown" && options.length) {
+            event.preventDefault();
+            setOpen(true);
+            setActiveIndex((index) => Math.min(index + 1, options.length - 1));
+          }
+          if (event.key === "ArrowUp" && options.length) {
+            event.preventDefault();
+            setActiveIndex((index) => Math.max(index - 1, 0));
+          }
+          if (event.key === "Enter" && open && options[activeIndex]) {
+            event.preventDefault();
+            choose(options[activeIndex].place);
+          }
         }}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder="Choose or type a place"
+        onChange={(event) => { onChange(event.target.value); setActiveIndex(0); }}
+        placeholder={placeholder}
         className="input"
       />
       {open && <div id={listId} role="listbox" aria-label={`${label} places`} className="absolute inset-x-0 top-full z-30 mt-2 max-h-72 overflow-y-auto rounded-xl border border-[#dce6df] bg-white p-2 shadow-xl">
         {matches.length ? matches.map((group) => <div key={group.city}>
           <p className="px-3 pb-1 pt-2 text-[11px] font-bold uppercase tracking-wider text-[#819087]">{group.city}</p>
-          {group.places.map((place) => <button
-            key={place}
-            type="button"
-            role="option"
-            aria-selected={value === place}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => { onChange(place); setOpen(false); }}
-            className="block w-full rounded-lg px-3 py-2 text-left text-sm text-[#31443a] hover:bg-[#eff7f1] hover:text-[#14764e]"
-          >{place}</button>)}
+          {group.places.map((place) => {
+            const optionIndex = options.findIndex((option) => option.city === group.city && option.place === place);
+            return <button
+              key={`${group.city}-${place}`}
+              id={`${name}-option-${optionIndex}`}
+              type="button"
+              role="option"
+              aria-selected={value === place}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => setActiveIndex(optionIndex)}
+              onClick={() => choose(place)}
+              className={`block w-full rounded-lg px-3 py-2 text-left text-sm ${activeIndex === optionIndex ? "bg-[#eff7f1] text-[#14764e]" : "text-[#31443a] hover:bg-[#eff7f1] hover:text-[#14764e]"}`}
+            >{place}</button>;
+          })}
         </div>) : <p className="px-3 py-3 text-sm text-[#64766c]">No suggested place found. Your typed location will be used.</p>}
       </div>}
     </div>
   );
 }
 
-function FindRide({ user, setMessage }: { user: User | null; setMessage: MessageHandler }) {
+function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
+  idPrefix: string;
+  value: VehicleDetails;
+  onChange: (patch: Partial<VehicleDetails>) => void;
+  licenseNumberSet?: boolean;
+}) {
+  const makes = Object.keys(vehicleBrands[value.vehicle_type] ?? {});
+  const models = value.make ? vehicleBrands[value.vehicle_type]?.[value.make] ?? [] : [];
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <label className="block text-sm font-semibold">Vehicle type
+        <span className="mt-2 flex items-center gap-2">
+          <Icon name={value.vehicle_type === "two_wheeler" ? "scooter" : "car"} className="h-5 w-5 shrink-0 text-[#16845c]" />
+          <select name="vehicle_type" value={value.vehicle_type} onChange={(event) => {
+            const nextType = event.target.value;
+            onChange({ vehicle_type: nextType, make: "", model: "", capacity: nextType === "two_wheeler" ? 2 : 4 });
+          }} className="input">
+            <option value="two_wheeler">Two-wheeler</option>
+            <option value="four_wheeler">Four-wheeler</option>
+          </select>
+        </span>
+      </label>
+      <label className="block text-sm font-semibold">Brand / company
+        <select name="make" required value={value.make} onChange={(event) => onChange({ make: event.target.value, model: "" })} className="input mt-2">
+          <option value="">Select brand</option>
+          {makes.map((make) => <option key={make} value={make}>{make}</option>)}
+        </select>
+        <span className="mt-1 block text-xs font-normal text-slate-500">
+          {value.vehicle_type === "two_wheeler" ? "Bike or scooter company" : "Car company"}
+        </span>
+      </label>
+      <label className="block text-sm font-semibold">Model
+        <input
+          name="model"
+          list={`${idPrefix}-models`}
+          required
+          maxLength={120}
+          value={value.model}
+          disabled={!value.make}
+          onChange={(event) => onChange({ model: event.target.value })}
+          placeholder={value.make ? `Select or type ${value.make} model` : "Choose a brand first"}
+          className="input mt-2"
+        />
+        <datalist id={`${idPrefix}-models`}>{models.map((model) => <option key={model} value={model} />)}</datalist>
+        <span className="mt-1 block text-xs font-normal text-slate-500">
+          {value.make ? `${models.length} ${value.make} models listed. You can also type another model.` : "Select a brand to see its model list."}
+        </span>
+      </label>
+      <label className="block text-sm font-semibold">Colour <span className="font-normal text-slate-500">(optional)</span>
+        <input name="color" maxLength={40} value={value.color} onChange={(event) => onChange({ color: event.target.value })} placeholder="e.g. Pearl White" className="input mt-2" />
+      </label>
+      <label className="block text-sm font-semibold">Registration number
+        <input name="registration_number" required minLength={7} maxLength={15} value={value.registration_number} onChange={(event) => onChange({ registration_number: event.target.value.toUpperCase() })} placeholder="e.g. DL 3C AB 1234" autoCapitalize="characters" className="input mt-2 uppercase" />
+        <span className="mt-1 block text-xs font-normal text-slate-500">Use the number on your vehicle RC.</span>
+      </label>
+      <label className="block text-sm font-semibold">Passenger seats
+        <select name="capacity" value={value.capacity} onChange={(event) => onChange({ capacity: Number(event.target.value) })} className="input mt-2">
+          {(value.vehicle_type === "two_wheeler" ? [2] : [4, 6, 7]).map((option) => <option key={option} value={option}>{option} seats</option>)}
+        </select>
+        <span className="mt-1 block text-xs font-normal text-slate-500">Two-wheelers allow 2 seats. Four-wheelers allow 4, 6, or 7.</span>
+      </label>
+      <label className="block text-sm font-semibold">Driving licence number
+        <input name="license_number" required={!licenseNumberSet} minLength={licenseNumberSet ? undefined : 12} maxLength={20} value={value.license_number} onChange={(event) => onChange({ license_number: event.target.value.toUpperCase() })} placeholder={licenseNumberSet ? "Leave blank to keep current number" : "e.g. DL1420110012345"} autoCapitalize="characters" className="input mt-2 uppercase" />
+        <span className="mt-1 block text-xs font-normal text-slate-500">{licenseNumberSet ? "A licence number is already saved. Leave blank to keep it." : "We store only a secure one-way hash. One licence can be used on one account."}</span>
+      </label>
+      <label className="block text-sm font-semibold">Licence expiry date
+        <input name="license_expiry" type="date" min={todayLocal()} required value={value.license_expiry} onChange={(event) => onChange({ license_expiry: event.target.value })} className="input mt-2" />
+        <span className="mt-1 block text-xs font-normal text-slate-500">Your licence must be valid on your travel dates.</span>
+      </label>
+    </div>
+  );
+}
+
+function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User | null; setMessage: MessageHandler; navigate: (page: Page) => void; openAuth: (mode: "login" | "register") => void; preset: SearchPreset | null }) {
   const [rides, setRides] = useState<Ride[]>([]);
   const [requestedRideIds, setRequestedRideIds] = useState<number[]>([]);
-  const [filters, setFilters] = useState({ origin: "", destination: "", departure_time: "" });
+  const [filters, setFilters] = useState({ origin: preset?.origin ?? "", destination: preset?.destination ?? "", departure_time: "" });
   const [loading, setLoading] = useState(true);
+  const [hasSearched, setHasSearched] = useState(false);
+
   useEffect(() => {
-    api("/rides").then(setRides).catch((error) => setMessage(error.message, "error")).finally(() => setLoading(false));
+    const params = new URLSearchParams();
+    if (preset) {
+      params.set("origin", preset.origin);
+      params.set("destination", preset.destination);
+    }
+    const query = preset ? `?${params}` : "";
+    api(`/rides${query}`)
+      .then((results) => { setRides(results); setHasSearched(!!preset); })
+      .catch((error) => setMessage(error instanceof Error ? error.message : "Could not load rides", "error"))
+      .finally(() => setLoading(false));
+    // The mount request applies the preset once; the page remounts for each new preset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setMessage]);
+
+  async function loadAll() {
+    setLoading(true);
+    try {
+      setRides(await api("/rides"));
+      setRequestedRideIds([]);
+      setHasSearched(false);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load rides", "error"); }
+    finally { setLoading(false); }
+  }
+
   async function search(event: FormEvent) {
     event.preventDefault();
     if (filters.origin.trim().toLowerCase() === filters.destination.trim().toLowerCase()) {
@@ -496,170 +1014,327 @@ function FindRide({ user, setMessage }: { user: User | null; setMessage: Message
     try {
       setRides(await api(`/rides?${params}`));
       setRequestedRideIds([]);
+      setHasSearched(true);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Search failed", "error"); }
     finally { setLoading(false); }
   }
+
   async function book(id: number) {
-    if (!user) { setMessage("Sign in and complete workplace verification before requesting a ride.", "info"); return; }
+    if (!user) { openAuth("login"); return; }
+    if (!user.is_verified) {
+      setMessage("Complete workplace verification before requesting a ride. We’ve opened your profile.", "info");
+      navigate("profile");
+      return;
+    }
     try {
       await api(`/rides/${id}/book`, { method: "POST" });
       setRequestedRideIds((ids) => [...ids, id]);
       setMessage("Booking request submitted. The driver will review your request.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Booking failed", "error"); }
   }
+
+  function clearFilters() {
+    setFilters({ origin: "", destination: "", departure_time: "" });
+    void loadAll();
+  }
+
   return (
-    <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12">
-      <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#16865d]">Delhi NCR rides</p>
-      <h1 className="mt-2 text-3xl font-extrabold tracking-tight sm:text-4xl">Find your ride</h1>
-      <p className="mt-2 text-[#64766c]">Choose a popular Delhi NCR pickup and destination, or type another place.</p>
-      <form onSubmit={search} className="mt-7 grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]">
+    <main className="page-shell max-w-7xl">
+      <p className="eyebrow">Delhi NCR rides</p>
+      <h1 className="page-title">Find your ride</h1>
+      <p className="mt-2 max-w-2xl text-[#64766c]">Choose a popular Delhi NCR pickup and destination, or type another place.</p>
+      <form onSubmit={search} className="card mt-7 grid gap-4 p-5 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]">
         <LocationInput name="origin" label="From" value={filters.origin} onChange={(origin) => setFilters({ ...filters, origin })} required />
         <LocationInput name="destination" label="To" value={filters.destination} onChange={(destination) => setFilters({ ...filters, destination })} required />
-        <label className="text-sm font-semibold text-[#31443a]">Departure time<input className="input mt-2" type="datetime-local" min={localDateTimeMin()} value={filters.departure_time} onChange={(event) => setFilters({ ...filters, departure_time: event.target.value })} /></label>
-        <button disabled={loading} className="self-end rounded-xl bg-[#173b2b] px-5 py-3 font-bold text-white hover:bg-[#20513a] disabled:opacity-60">{loading ? "Searching..." : "Search rides"}</button>
+        <label className="text-sm font-semibold text-[#31443a]">Departure time
+          <input className="input mt-2" type="datetime-local" min={localDateTimeMin()} value={filters.departure_time} onChange={(event) => setFilters({ ...filters, departure_time: event.target.value })} />
+          <span className="mt-1 block text-xs font-normal text-[#7a8b82]">We show rides within 30 minutes of this time.</span>
+        </label>
+        <div className="flex items-end gap-2">
+          <button disabled={loading} className="btn btn-primary flex-1 py-3">{loading ? "Searching..." : "Search rides"}</button>
+          <button type="button" onClick={clearFilters} disabled={loading} className="btn btn-outline py-3" aria-label="Clear filters and show all rides">Clear</button>
+        </div>
       </form>
-      <div className="mt-7 grid gap-4 md:grid-cols-2">
-        {rides.map((ride) => <article key={ride.id} className="rounded-2xl border border-slate-200 bg-white p-6">
-          <div className="flex justify-between gap-4"><div><p className="text-lg font-bold">{ride.origin} → {ride.destination}</p><p className="mt-1 text-sm text-slate-500">With {ride.driver_name}</p></div><span className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-bold text-emerald-700">{ride.available_seats} seats</span></div>
-          <p className="mt-5 text-sm text-slate-600">{new Date(ride.departure_time).toLocaleString()}</p><p className="mt-1 text-sm text-slate-500">{ride.pickup_location}</p>
-          <button disabled={requestedRideIds.includes(ride.id)} onClick={() => book(ride.id)} className="mt-5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{requestedRideIds.includes(ride.id) ? "Request sent" : "Request booking"}</button>
+
+      {!loading && rides.length > 0 && <p className="mt-6 text-sm font-semibold text-[#5d7067]" role="status">{rides.length} {rides.length === 1 ? "ride" : "rides"} available{hasSearched ? " for your route" : ""}</p>}
+
+      <div className="mt-4 grid gap-4 md:grid-cols-2">
+        {loading && [1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true">
+          <div className="skeleton h-5 w-2/3" />
+          <div className="skeleton mt-3 h-4 w-1/3" />
+          <div className="skeleton mt-6 h-4 w-1/2" />
+          <div className="skeleton mt-4 h-10 w-40 rounded-xl" />
+        </div>)}
+        {!loading && rides.map((ride) => <article key={ride.id} className="card flex flex-col p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-lg font-extrabold leading-snug">{ride.origin} <span className="text-[#16845c]">→</span> {ride.destination}</p>
+              <p className="mt-1 text-sm text-[#65766d]">With {ride.driver_name}</p>
+            </div>
+            <span className="badge badge-green shrink-0"><Icon name={ride.vehicle_type === "two_wheeler" ? "scooter" : "car"} className="h-4 w-4" />{ride.vehicle_type === "two_wheeler" ? "Two-wheeler" : ride.vehicle_type === "four_wheeler" ? "Car" : "Ride"}</span>
+          </div>
+          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#31443a]">
+            <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="clock" className="h-4 w-4 text-[#16845c]" />{formatDeparture(ride.departure_time)}</span>
+            <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="users" className="h-4 w-4 text-[#16845c]" />{ride.available_seats} {ride.available_seats === 1 ? "seat" : "seats"} left</span>
+          </div>
+          <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
+          <button disabled={requestedRideIds.includes(ride.id)} onClick={() => book(ride.id)} className={`btn mt-5 w-full sm:w-auto sm:self-start ${requestedRideIds.includes(ride.id) ? "btn-soft" : "btn-primary"}`}>
+            {requestedRideIds.includes(ride.id) ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
+          </button>
         </article>)}
-        {!loading && !rides.length && <p className="rounded-2xl border border-dashed border-[#cddbd1] bg-white/70 p-8 text-center text-[#64766c] md:col-span-2">No rides found for those places yet. Try a nearby sector or a different departure time.</p>}
+        {!loading && !rides.length && <div className="card border-dashed p-8 text-center md:col-span-2">
+          <p className="text-[#31443a] font-semibold">No rides found for those places yet.</p>
+          <p className="mt-1 text-sm text-[#64766c]">Try a nearby sector, a different departure time, or show all rides.</p>
+          <button onClick={clearFilters} className="btn btn-outline btn-sm mt-4">Show all rides</button>
+        </div>}
       </div>
     </main>
   );
 }
 
-function OfferRide({ user, setMessage }: { user: User | null; setMessage: MessageHandler }) {
-  const [vehicle, setVehicle] = useState<{ model: string; vehicle_type: string; capacity: number; license_status: string } | null>(null);
-  const [vehicleType, setVehicleType] = useState("four_wheeler");
-  const [vehicleCapacity, setVehicleCapacity] = useState(4);
+function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessage: MessageHandler; navigate: (page: Page) => void }) {
+  const [vehicle, setVehicle] = useState<Vehicle | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [vehicleForm, setVehicleForm] = useState<VehicleDetails>(emptyVehicleDetails());
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
+  const [pickupLocation, setPickupLocation] = useState("");
+  const [seats, setSeats] = useState(3);
   const [recurrenceEnabled, setRecurrenceEnabled] = useState(false);
+  const [recurrenceDays, setRecurrenceDays] = useState<string[]>(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+  const [recurrenceEnd, setRecurrenceEnd] = useState("");
+  const [savingVehicle, setSavingVehicle] = useState(false);
+  const [uploadingLicense, setUploadingLicense] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const licenseFormRef = useRef<HTMLFormElement>(null);
+  const publishFormRef = useRef<HTMLFormElement>(null);
+
   useEffect(() => {
     api("/profile").then((data) => {
       if (data.vehicle) {
-        setVehicle(data.vehicle);
-        setVehicleType(data.vehicle.vehicle_type);
-        setVehicleCapacity(data.vehicle.capacity);
+        const saved = data.vehicle as Vehicle;
+        setVehicle(saved);
+        setVehicleForm({
+          vehicle_type: saved.vehicle_type,
+          make: saved.make || "",
+          model: saved.model,
+          color: saved.color || "",
+          registration_number: saved.registration_number || "",
+          license_number: "",
+          license_expiry: saved.license_expiry || "",
+          capacity: saved.capacity,
+        });
+        setSeats(Math.min(3, saved.capacity));
       }
-    }).catch((error) => setMessage(error instanceof Error ? error.message : "Could not load your driver profile", "error"));
+    }).catch((error) => setMessage(error instanceof Error ? error.message : "Could not load your driver profile", "error"))
+      .finally(() => setProfileLoaded(true));
   }, [setMessage]);
+
   async function saveVehicle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    setSavingVehicle(true);
     try {
       const saved = await api("/profile/vehicle", {
         method: "PUT",
         body: JSON.stringify({
-          model: form.get("model"),
-          vehicle_type: vehicleType,
-          capacity: vehicleCapacity,
+          make: vehicleForm.make,
+          model: vehicleForm.model,
+          color: vehicleForm.color || null,
+          registration_number: vehicleForm.registration_number,
+          license_number: vehicleForm.license_number || null,
+          license_expiry: vehicleForm.license_expiry || null,
+          vehicle_type: vehicleForm.vehicle_type,
+          capacity: vehicleForm.capacity,
         }),
       });
       setVehicle(saved);
+      setVehicleForm((current) => ({ ...current, license_number: "" }));
+      setSeats((current) => Math.min(current, saved.capacity));
       setMessage("Vehicle registered. Upload your driving licence for review.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not register vehicle", "error");
+    } finally {
+      setSavingVehicle(false);
     }
   }
+
   async function uploadLicense(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    setUploadingLicense(true);
     try {
-      const result = await api("/profile/vehicle/license", { method: "POST", body: form });
-      setVehicle((current) => current ? { ...current, license_status: result.status } : current);
+      const result = await api("/profile/vehicle/license", { method: "POST", body: new FormData(event.currentTarget) });
+      setVehicle((current) => current ? { ...current, license_status: result.status, license_file_name: result.file_name } : current);
+      licenseFormRef.current?.reset();
       setMessage("Driving licence submitted for admin review.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not upload driving licence", "error");
+    } finally {
+      setUploadingLicense(false);
     }
   }
+
+  function toggleDay(day: string) {
+    setRecurrenceDays((days) => days.includes(day) ? days.filter((item) => item !== day) : [...days, day]);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    const recurrence = String(form.get("recurrence") || "");
-    if (origin && origin.trim().toLowerCase() === destination.trim().toLowerCase()) {
+    if (origin.trim().toLowerCase() === destination.trim().toLowerCase()) {
       setMessage("Choose different pickup and destination places.", "error");
       return;
     }
-    if (recurrence && !form.get("recurrence_end")) {
+    if (recurrenceEnabled && !recurrenceDays.length) {
+      setMessage("Choose at least one weekday for your recurring ride.", "error");
+      return;
+    }
+    if (recurrenceEnabled && !recurrenceEnd) {
       setMessage("Choose an end date for your recurring ride.", "error");
       return;
     }
+    setPublishing(true);
     try {
-      await api("/rides", {
+      const created = await api("/rides", {
         method: "POST",
         body: JSON.stringify({
-          origin: form.get("origin"),
-          destination: form.get("destination"),
-          departure_time: form.get("departure_time"),
-          seats: Number(form.get("seats")),
-          pickup_location: form.get("pickup_location"),
-          recurrence_days: recurrence ? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"] : [],
-          recurrence_end: recurrence ? String(form.get("recurrence_end")) : null,
+          origin,
+          destination,
+          departure_time: new FormData(event.currentTarget).get("departure_time"),
+          seats,
+          pickup_location: pickupLocation || null,
+          recurrence_days: recurrenceEnabled ? recurrenceDays : [],
+          recurrence_end: recurrenceEnabled ? recurrenceEnd : null,
         }),
       });
-      setMessage("Ride offer published.");
-      formElement.reset();
+      setMessage(Array.isArray(created) && created.length > 1 ? `${created.length} rides published for your recurring schedule.` : "Ride offer published.");
+      publishFormRef.current?.reset();
       setOrigin("");
       setDestination("");
+      setPickupLocation("");
       setRecurrenceEnabled(false);
+      setRecurrenceDays(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+      setRecurrenceEnd("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not publish ride", "error");
+    } finally {
+      setPublishing(false);
     }
   }
+
+  const workplaceVerified = !!user?.is_verified;
+  const licenseApproved = vehicle?.license_status === "approved";
+  const canPublish = workplaceVerified && !!vehicle && licenseApproved;
+  const requirements = [
+    { label: "Workplace verified", met: workplaceVerified },
+    { label: "Vehicle registered", met: !!vehicle },
+    { label: "Driving licence approved", met: licenseApproved },
+  ];
+
   return (
-    <main className="mx-auto max-w-3xl px-6 py-12">
-      <h1 className="text-4xl font-bold">Offer a Ride</h1>
-      <p className="mt-3 text-slate-600">First set up your vehicle and submit your licence. You can publish rides after driver and workplace verification.</p>
-      <div className="mt-7 rounded-2xl border border-slate-200 bg-white p-6">
-        <h2 className="text-xl font-bold">1. Register your vehicle</h2>
-        <form onSubmit={saveVehicle} className="mt-4 grid gap-4 md:grid-cols-3">
-          <input name="model" required defaultValue={vehicle?.model || ""} placeholder="Make and model" className="input" />
-          <select name="vehicle_type" value={vehicleType} onChange={(event) => {
-            const nextType = event.target.value;
-            setVehicleType(nextType);
-            setVehicleCapacity(nextType === "two_wheeler" ? 2 : 4);
-          }} className="input">
-            <option value="two_wheeler">Two-wheeler</option>
-            <option value="four_wheeler">Four-wheeler</option>
-          </select>
-          <select name="capacity" value={vehicleCapacity} onChange={(event) => setVehicleCapacity(Number(event.target.value))} className="input">
-            {(vehicleType === "two_wheeler" ? [2] : [4, 6, 7]).map((seats) => <option key={seats} value={seats}>{seats} seats</option>)}
-          </select>
-          <button className="rounded-xl bg-slate-900 px-4 py-3 font-bold text-white md:col-span-3">Save vehicle details</button>
-        </form>
-        <p className="mt-3 text-xs text-slate-500">Allowed passenger capacity: 2 for a two-wheeler; 4, 6, or 7 for a four-wheeler.</p>
-      </div>
-      <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-6">
+    <main className="page-shell max-w-4xl">
+      <p className="eyebrow">For drivers</p>
+      <h1 className="page-title">Offer a ride</h1>
+      <p className="mt-2 max-w-2xl text-[#64766c]">Set up your vehicle, submit your licence, and publish rides once your workplace and licence are approved.</p>
+
+      <section className="card mt-7 p-5 sm:p-6" aria-label="Publishing requirements">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-xl font-bold">2. Upload driving licence</h2>
-          {vehicle && <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold uppercase text-amber-800">{vehicle.license_status.replace("_", " ")}</span>}
+          <h2 className="text-base font-extrabold">Before you publish</h2>
+          {profileLoaded && !canPublish && <button type="button" onClick={() => navigate("profile")} className="btn btn-outline btn-sm">Open profile</button>}
         </div>
-        {!vehicle && <p className="mt-3 text-sm text-slate-500">Save your vehicle details before uploading a licence.</p>}
-        <form onSubmit={uploadLicense} className="mt-4 flex flex-col gap-3 sm:flex-row">
-          <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required disabled={!vehicle} className="input" />
-          <button disabled={!vehicle} className="shrink-0 rounded-xl bg-emerald-600 px-5 py-3 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Submit for review</button>
+        <div className="mt-4 grid gap-2 sm:grid-cols-3">
+          {requirements.map((requirement) => (
+            <div key={requirement.label} className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${requirement.met ? "bg-[#edf8f1] text-[#146c49]" : "bg-[#f5f7f5] text-[#6b7c73]"}`}>
+              <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full ${requirement.met ? "bg-[#16845c] text-white" : "bg-[#e2e9e3] text-[#7a8b82]"}`}>
+                {requirement.met ? <Icon name="check" className="h-3.5 w-3.5" /> : <span className="text-xs font-extrabold">–</span>}
+              </span>
+              {requirement.label}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="card mt-5 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">1</span>
+          <div>
+            <h2 className="text-lg font-extrabold">Register your vehicle</h2>
+            <p className="mt-1 text-sm text-[#65766c]">Choose your vehicle type, brand, and model. Add your registration number, licence number, and licence expiry. We store only a secure one-way hash of the licence number.</p>
+          </div>
+        </div>
+        <form onSubmit={saveVehicle} className="mt-5 space-y-4">
+          <VehicleFields
+            idPrefix="offer-vehicle"
+            value={vehicleForm}
+            onChange={(patch) => {
+              setVehicleForm((current) => ({ ...current, ...patch }));
+              if (patch.capacity) setSeats((current) => Math.min(current, patch.capacity ?? current));
+            }}
+            licenseNumberSet={vehicle?.license_number_set}
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <button disabled={savingVehicle} className="btn btn-primary">{savingVehicle ? "Saving..." : vehicle ? "Save vehicle changes" : "Save vehicle details"}</button>
+            <p className="text-xs text-slate-500">Brand, model, registration number, and licence expiry are required.</p>
+          </div>
         </form>
-        <p className="mt-3 text-xs text-slate-500">PDF, JPG, or PNG · up to 5 MB. Only administrators can view this document.</p>
-      </div>
-      {user && !user.is_verified && <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Workplace verification is also required before you can publish rides. Complete this in your profile.</div>}
-      <form onSubmit={submit} className="mt-7 space-y-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-7">
-        <div className="grid gap-5 md:grid-cols-2">
-          <LocationInput name="origin" label="From" value={origin} onChange={setOrigin} required />
-          <LocationInput name="destination" label="To" value={destination} onChange={setDestination} required />
+      </section>
+
+      <section className="card mt-5 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">2</span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-lg font-extrabold">Upload driving licence</h2>
+              {vehicle && <span className={badgeTone(vehicle.license_status)}>{pretty(vehicle.license_status)}</span>}
+            </div>
+            <p className="mt-1 text-sm text-[#65766c]">PDF, JPG, or PNG, up to 5 MB. Only administrators can view this document.</p>
+          </div>
         </div>
-        <div className="grid gap-5 md:grid-cols-2">
-          <label className="text-sm font-semibold">Departure<input name="departure_time" type="datetime-local" min={localDateTimeMin()} required className="input mt-2" /></label>
-          <label className="text-sm font-semibold">Available seats<input name="seats" type="number" min="1" max={vehicle?.capacity || 7} defaultValue={vehicle ? Math.min(3, vehicle.capacity) : 3} required className="input mt-2" /></label>
+        {!vehicle && <p className="mt-4 rounded-xl bg-[#f5f7f5] px-4 py-3 text-sm text-[#65766c]">Save your vehicle details before uploading a licence.</p>}
+        {vehicle && licenseApproved && <p className="mt-4 flex items-center gap-2 rounded-xl bg-[#edf8f1] px-4 py-3 text-sm font-semibold text-[#146c49]"><Icon name="check" className="h-4 w-4" />Your driving licence is approved.</p>}
+        {vehicle && !licenseApproved && <form ref={licenseFormRef} onSubmit={uploadLicense} className="mt-4 flex flex-col gap-3 sm:flex-row">
+          <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required aria-label="Driving licence file" className="input flex-1" />
+          <button disabled={uploadingLicense} className="btn btn-emerald shrink-0">{uploadingLicense ? "Uploading..." : vehicle.license_status === "pending" ? "Replace licence" : "Submit for review"}</button>
+        </form>}
+      </section>
+
+      <section className="card mt-5 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">3</span>
+          <div>
+            <h2 className="text-lg font-extrabold">Publish a ride</h2>
+            <p className="mt-1 text-sm text-[#65766c]">Tell commuters where you are going and when. You can repeat the ride on chosen weekdays.</p>
+          </div>
         </div>
-        <label className="block text-sm font-semibold">Pickup location<input name="pickup_location" className="input mt-2" /></label>
-        <label className="flex items-center gap-3 text-sm font-semibold"><input name="recurrence" type="checkbox" value="weekday" checked={recurrenceEnabled} onChange={(event) => setRecurrenceEnabled(event.target.checked)} /> Repeat on weekdays</label>
-        <label className="block text-sm font-semibold">Recurrence end date<input name="recurrence_end" type="date" min={localDateTimeMin().slice(0, 10)} required={recurrenceEnabled} disabled={!recurrenceEnabled} className="input mt-2 disabled:bg-slate-100 disabled:text-slate-400" /></label>
-        <button className="w-full rounded-xl bg-[#173b2b] px-5 py-3 font-bold text-white hover:bg-[#20513a]">Publish ride</button>
-      </form>
+        <form ref={publishFormRef} onSubmit={submit} className="mt-5 space-y-5">
+          <div className="grid gap-5 md:grid-cols-2">
+            <LocationInput name="origin" label="From" value={origin} onChange={setOrigin} required />
+            <LocationInput name="destination" label="To" value={destination} onChange={setDestination} required />
+          </div>
+          <div className="grid gap-5 md:grid-cols-2">
+            <label className="text-sm font-semibold">Departure<input name="departure_time" type="datetime-local" min={localDateTimeMin()} required className="input mt-2" /></label>
+            <label className="text-sm font-semibold">Available seats<input name="seats" type="number" min={1} max={vehicle?.capacity || 7} value={seats} onChange={(event) => setSeats(Number(event.target.value))} required className="input mt-2" /></label>
+          </div>
+          <LocationInput name="pickup_location" label="Pickup location (optional)" value={pickupLocation} onChange={setPickupLocation} placeholder="e.g. Near Botanical Garden Metro" />
+          <div className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+            <label className="flex items-center gap-3 text-sm font-semibold">
+              <input name="recurrence" type="checkbox" value="weekday" checked={recurrenceEnabled} onChange={(event) => setRecurrenceEnabled(event.target.checked)} className="h-4 w-4 accent-[#16845c]" />
+              Repeat on selected weekdays
+            </label>
+            {recurrenceEnabled && <div className="mt-4 space-y-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#70837a]">Weekdays</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {weekDays.map((day) => <button key={day} type="button" aria-pressed={recurrenceDays.includes(day)} onClick={() => toggleDay(day)} className="weekday-chip">{day.slice(0, 3)}</button>)}
+                </div>
+              </div>
+              <label className="block text-sm font-semibold">Recurrence end date
+                <input name="recurrence_end" type="date" min={todayLocal()} required value={recurrenceEnd} onChange={(event) => setRecurrenceEnd(event.target.value)} className="input mt-2 bg-white" />
+              </label>
+            </div>}
+          </div>
+          {profileLoaded && !canPublish && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Complete the requirements above and ask an administrator to approve them. <button type="button" onClick={() => navigate("profile")} className="font-bold underline underline-offset-2">Go to profile</button></p>}
+          <button disabled={!canPublish || publishing} className="btn btn-primary w-full py-3">{publishing ? "Publishing..." : "Publish ride"}</button>
+        </form>
+      </section>
     </main>
   );
 }
@@ -670,49 +1345,119 @@ type DashboardData = {
   incoming_bookings: { id: number; status: string; passenger_name: string; ride: Ride }[];
 };
 
-function Dashboard({ setMessage }: { setMessage: MessageHandler }) {
+function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navigate: (page: Page) => void }) {
   const [data, setData] = useState<DashboardData | null>(null);
-  async function load() {
-    try { setData(await api("/dashboard")); } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load dashboard", "error"); }
-  }
-  useEffect(() => {
-    void api("/dashboard")
-      .then(setData)
-      .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load dashboard", "error"));
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await api("/dashboard"));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not load dashboard", "error");
+    } finally {
+      setLoading(false);
+    }
   }, [setMessage]);
-  async function action(path: string, success: string) {
-    try { await api(path, { method: "POST" }); setMessage(success); load(); } catch (error) { setMessage(error instanceof Error ? error.message : "Action failed", "error"); }
+
+  useEffect(() => {
+    api("/dashboard")
+      .then(setData)
+      .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load dashboard", "error"))
+      .finally(() => setLoading(false));
+  }, [setMessage]);
+
+  async function action(key: string, path: string, success: string, confirmText?: string) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(key);
+    try {
+      await api(path, { method: "POST" });
+      setMessage(success);
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Action failed", "error");
+    } finally {
+      setBusy(null);
+    }
   }
+
   return (
-    <main className="mx-auto max-w-7xl px-6 py-12">
-      <h1 className="text-4xl font-bold">My Rides</h1>
-      {!data && <p role="status" className="mt-6 text-slate-500">Loading your rides...</p>}
-      {data && <div className="mt-8 grid gap-8 lg:grid-cols-2">
-        <section>
-          <h2 className="mb-4 text-xl font-bold">Offered rides</h2>
-          <div className="space-y-3">{data.offered_rides.map((ride) => <article key={ride.id} className="rounded-xl border border-slate-200 bg-white p-5">
-            <p className="font-bold">{ride.origin} → {ride.destination}</p><p className="mt-2 text-sm text-slate-500">{ride.status} · {ride.available_seats} seats</p>
-            {ride.status === "scheduled" && <button onClick={() => action(`/rides/${ride.id}/cancel`, "Ride cancelled")} className="mt-3 text-sm font-bold text-red-600">Cancel ride</button>}
+    <main className="page-shell max-w-7xl">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="eyebrow">Your activity</p>
+          <h1 className="page-title">My rides</h1>
+          <p className="mt-2 text-[#64766c]">Manage rides you offer, seats you requested, and incoming booking requests.</p>
+        </div>
+        <button type="button" onClick={() => { setLoading(true); void load(); }} disabled={loading} className="btn btn-outline btn-sm"><Icon name="refresh" className="h-4 w-4" />Refresh</button>
+      </div>
+
+      {loading && !data && <div className="mt-8 grid gap-5 lg:grid-cols-2">
+        {[1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true"><div className="skeleton h-5 w-1/2" /><div className="skeleton mt-3 h-4 w-2/3" /><div className="skeleton mt-5 h-9 w-32 rounded-xl" /></div>)}
+        <p className="sr-only" role="status">Loading your rides...</p>
+      </div>}
+
+      {data && <div className="mt-8 grid gap-6 lg:grid-cols-2">
+        <section className="card p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">Offered rides</h2>
+            <span className="badge badge-slate">{data.offered_rides.length}</span>
+          </div>
+          <div className="mt-4 space-y-3">{data.offered_rides.map((ride) => <article key={ride.id} className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-bold leading-snug">{ride.origin} <span className="text-[#16845c]">→</span> {ride.destination}</p>
+              <span className={badgeTone(ride.status)}>{pretty(ride.status)}</span>
+            </div>
+            <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(ride.departure_time)}</p>
+            <p className="mt-1 text-sm text-[#65766c]">{ride.available_seats} of {ride.total_seats ?? ride.available_seats} seats available</p>
+            {ride.status === "scheduled" && <button disabled={busy === `ride-${ride.id}`} onClick={() => action(`ride-${ride.id}`, `/rides/${ride.id}/cancel`, "Ride cancelled", "Cancel this ride? Accepted and pending bookings will also be cancelled.")} className="btn btn-danger btn-sm mt-3">{busy === `ride-${ride.id}` ? "Cancelling..." : "Cancel ride"}</button>}
           </article>)}
-            {!data.offered_rides.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-5 text-sm text-[#64766c]">You have not offered any rides yet.</p>}
+            {!data.offered_rides.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
+              <p className="text-sm text-[#64766c]">You have not offered any rides yet.</p>
+              <button onClick={() => navigate("offer")} className="btn btn-soft btn-sm mt-3">Offer a ride</button>
+            </div>}
           </div>
         </section>
-        <section>
-          <h2 className="mb-4 text-xl font-bold">My bookings</h2>
-          <div className="space-y-3">{data.bookings.map((booking) => <article key={booking.id} className="rounded-xl border border-slate-200 bg-white p-5">
-            <p className="font-bold">{booking.ride.origin} → {booking.ride.destination}</p><p className="mt-2 text-sm text-slate-500">{booking.status}</p>
-            {["requested", "accepted"].includes(booking.status) && <button onClick={() => action(`/bookings/${booking.id}/cancel`, "Booking cancelled")} className="mt-3 text-sm font-bold text-red-600">Cancel booking</button>}
+
+        <section className="card p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">My bookings</h2>
+            <span className="badge badge-slate">{data.bookings.length}</span>
+          </div>
+          <div className="mt-4 space-y-3">{data.bookings.map((booking) => <article key={booking.id} className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-bold leading-snug">{booking.ride.origin} <span className="text-[#16845c]">→</span> {booking.ride.destination}</p>
+              <span className={badgeTone(booking.status)}>{pretty(booking.status)}</span>
+            </div>
+            <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
+            <p className="mt-1 text-sm text-[#65766c]">With {booking.ride.driver_name}</p>
+            {["requested", "accepted"].includes(booking.status) && <button disabled={busy === `booking-${booking.id}`} onClick={() => action(`booking-${booking.id}`, `/bookings/${booking.id}/cancel`, "Booking cancelled", "Cancel this booking?")} className="btn btn-danger btn-sm mt-3">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>}
           </article>)}
-            {!data.bookings.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-5 text-sm text-[#64766c]">You have not requested a seat yet.</p>}
+            {!data.bookings.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
+              <p className="text-sm text-[#64766c]">You have not requested a seat yet.</p>
+              <button onClick={() => navigate("find")} className="btn btn-soft btn-sm mt-3">Find a ride</button>
+            </div>}
           </div>
         </section>
-        <section className="lg:col-span-2">
-          <h2 className="mb-4 text-xl font-bold">Incoming booking requests</h2>
-          <div className="grid gap-3 md:grid-cols-2">{data.incoming_bookings.map((booking) => <article key={booking.id} className="rounded-xl border border-slate-200 bg-white p-5">
-            <p className="font-bold">{booking.passenger_name}</p><p className="text-sm text-slate-500">{booking.ride.origin} → {booking.ride.destination} · {booking.status}</p>
-            {booking.status === "requested" && <div className="mt-4 flex gap-3"><button onClick={() => action(`/bookings/${booking.id}/decision?accepted=true`, "Booking accepted")} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Accept</button><button onClick={() => action(`/bookings/${booking.id}/decision?accepted=false`, "Booking rejected")} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold">Reject</button></div>}
+
+        <section className="card p-5 sm:p-6 lg:col-span-2">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">Incoming booking requests</h2>
+            <span className="badge badge-slate">{data.incoming_bookings.length}</span>
+          </div>
+          <div className="mt-4 grid gap-3 md:grid-cols-2">{data.incoming_bookings.map((booking) => <article key={booking.id} className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-bold">{booking.passenger_name}</p>
+              <span className={badgeTone(booking.status)}>{pretty(booking.status)}</span>
+            </div>
+            <p className="mt-1 text-sm text-[#65766c]">{booking.ride.origin} → {booking.ride.destination}</p>
+            <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
+            {booking.status === "requested" && <div className="mt-4 flex gap-2">
+              <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=true`, "Booking accepted")} className="btn btn-emerald btn-sm">Accept</button>
+              <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=false`, "Booking rejected")} className="btn btn-outline btn-sm">Reject</button>
+            </div>}
           </article>)}
-            {!data.incoming_bookings.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-5 text-sm text-[#64766c] md:col-span-2">New booking requests for your rides will show here.</p>}
+            {!data.incoming_bookings.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center text-sm text-[#64766c] md:col-span-2">New booking requests for your rides will show here.</p>}
           </div>
         </section>
       </div>}
@@ -722,71 +1467,187 @@ function Dashboard({ setMessage }: { setMessage: MessageHandler }) {
 
 function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (user: User) => void; setMessage: MessageHandler }) {
   const [profile, setProfile] = useState<{
-    profile: { preferred_time: string | null; phone: string | null; workplace_id: number | null } | null;
-    vehicle: { model: string; vehicle_type: string; capacity: number; license_status: string; license_file_name: string | null } | null;
+    profile: { preferred_time: string | null; phone: string | null; workplace_id: number | null; company: string | null } | null;
+    vehicle: Vehicle | null;
     verification_status: string;
   } | null>(null);
   const [workplaces, setWorkplaces] = useState<{ id: number; name: string }[]>([]);
   const [workplaceId, setWorkplaceId] = useState("");
-  const [vehicleType, setVehicleType] = useState("four_wheeler");
-  const [capacity, setCapacity] = useState(4);
+  const [company, setCompany] = useState("");
+  const [vehicleForm, setVehicleForm] = useState<VehicleDetails>(emptyVehicleDetails());
+  const [driverFormOpen, setDriverFormOpen] = useState(false);
+  const [vehicleSaving, setVehicleSaving] = useState(false);
+  const [licenseUploading, setLicenseUploading] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [photoUploading, setPhotoUploading] = useState(false);
   const [preferredTime, setPreferredTime] = useState("");
   const [emailChallenge, setEmailChallenge] = useState<{ challenge_id: number; dev_code?: string } | null>(null);
+  const [workEmail, setWorkEmail] = useState("");
+  const [workplaceChallenge, setWorkplaceChallenge] = useState<{ challenge_id: number; dev_code?: string } | null>(null);
+  const [workplaceCode, setWorkplaceCode] = useState("");
+  const [workplaceSending, setWorkplaceSending] = useState(false);
+  const [workplaceVerifying, setWorkplaceVerifying] = useState(false);
+  const licenseFormRef = useRef<HTMLFormElement>(null);
+  const photoFormRef = useRef<HTMLFormElement>(null);
+
   useEffect(() => {
     api("/profile").then((data) => {
       setProfile(data);
       setWorkplaceId(data.profile?.workplace_id ? String(data.profile.workplace_id) : "");
-      setPreferredTime(data.profile?.preferred_time || "");
+      setCompany(data.profile?.company || "");
+      const savedTime = data.profile?.preferred_time || "";
+      setPreferredTime(/^\d{2}:\d{2}/.test(savedTime) ? savedTime.slice(0, 5) : "");
       if (data.vehicle) {
-        setVehicleType(data.vehicle.vehicle_type);
-        setCapacity(data.vehicle.capacity);
+        const saved = data.vehicle as Vehicle;
+        setVehicleForm({
+          vehicle_type: saved.vehicle_type,
+          make: saved.make || "",
+          model: saved.model,
+          color: saved.color || "",
+          registration_number: saved.registration_number || "",
+          license_number: "",
+          license_expiry: saved.license_expiry || "",
+          capacity: saved.capacity,
+        });
       }
     }).catch((error) => setMessage(error instanceof Error ? error.message : "Could not load your profile", "error"));
     api("/workplaces").then(setWorkplaces).catch((error) => setMessage(error instanceof Error ? error.message : "Could not load workplaces", "error"));
   }, [setMessage]);
+
+  function resetDriverForm() {
+    if (profile?.vehicle) {
+      const saved = profile.vehicle;
+      setVehicleForm({
+        vehicle_type: saved.vehicle_type,
+        make: saved.make || "",
+        model: saved.model,
+        color: saved.color || "",
+        registration_number: saved.registration_number || "",
+        license_number: "",
+        license_expiry: saved.license_expiry || "",
+        capacity: saved.capacity,
+      });
+    }
+    setDriverFormOpen(false);
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    setProfileSaving(true);
+    const selectedWorkplace = Number(workplaceId) || null;
+    const previousCompany = profile?.profile?.company || "";
     try {
-      await api("/profile", { method: "PUT", body: JSON.stringify({ workplace_id: Number(form.get("workplace_id")) || null, preferred_time: form.get("preferred_time") }) });
-      setProfile((current) => current ? { ...current, profile: { ...current.profile, workplace_id: Number(form.get("workplace_id")) || null, preferred_time: String(form.get("preferred_time") || ""), phone: current.profile?.phone || null } } : current);
-      setPreferredTime(String(form.get("preferred_time") || ""));
-      setMessage("Profile updated.");
+      const companyChanged = !!company && company !== previousCompany && !!user?.is_verified;
+      await api("/profile", { method: "PUT", body: JSON.stringify({ workplace_id: selectedWorkplace, preferred_time: preferredTime || null, company: company || null }) });
+      setProfile((current) => current ? { ...current, verification_status: companyChanged ? "not_submitted" : current.verification_status, profile: { ...current.profile, workplace_id: selectedWorkplace, preferred_time: preferredTime || null, company: company || null, phone: current.profile?.phone || null } } : current);
+      if (companyChanged && user) {
+        setUser({ ...user, is_verified: false });
+        setMessage("Company updated. Verify your new work email to keep driver access.", "info");
+      } else {
+        setMessage("Profile updated.");
+      }
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not update profile", "error"); }
+    finally { setProfileSaving(false); }
   }
-  async function verify(event: FormEvent<HTMLFormElement>) {
+
+  async function uploadPhoto(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    try { await api("/verification", { method: "POST", body: JSON.stringify({ method: "workplace_email", evidence: form.get("evidence") }) }); setMessage("Verification request submitted."); } catch (error) { setMessage(error instanceof Error ? error.message : "Could not submit verification", "error"); }
+    setPhotoUploading(true);
+    try {
+      const result = await api("/profile/photo", { method: "POST", body: new FormData(event.currentTarget) });
+      setUser(result.user);
+      photoFormRef.current?.reset();
+      setMessage("Profile photo updated.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not upload profile photo", "error"); }
+    finally { setPhotoUploading(false); }
   }
+
+  async function removePhoto() {
+    if (!window.confirm("Remove your profile photo?")) return;
+    setPhotoUploading(true);
+    try {
+      const result = await api("/profile/photo", { method: "DELETE" });
+      setUser(result.user);
+      setMessage("Profile photo removed.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not remove profile photo", "error"); }
+    finally { setPhotoUploading(false); }
+  }
+
+  async function sendWorkEmailCode() {
+    if (!company || company !== (profile?.profile?.company || "")) {
+      setMessage("Select your company in Commuter details and save it first.", "error");
+      return;
+    }
+    setWorkplaceSending(true);
+    try {
+      const result = await api("/verification/email-otp", { method: "POST", body: JSON.stringify({ work_email: workEmail }) });
+      setWorkplaceChallenge(result);
+      setWorkplaceCode("");
+      setMessage("Verification code sent to your work email.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not send work email code", "error"); }
+    finally { setWorkplaceSending(false); }
+  }
+
+  async function verifyWorkEmail() {
+    if (!workplaceChallenge) return;
+    setWorkplaceVerifying(true);
+    try {
+      const result = await api("/verification/email-verify", { method: "POST", body: JSON.stringify({ challenge_id: workplaceChallenge.challenge_id, code: workplaceCode }) });
+      if (result.user) setUser(result.user);
+      setProfile((current) => current ? { ...current, verification_status: result.status } : current);
+      setWorkplaceChallenge(null);
+      setWorkplaceCode("");
+      setMessage("Work email verified. Your workplace is verified.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not verify work email", "error"); }
+    finally { setWorkplaceVerifying(false); }
+  }
+
   async function vehicle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    setVehicleSaving(true);
     try {
-      const saved = await api("/profile/vehicle", { method: "PUT", body: JSON.stringify({ model: form.get("model"), vehicle_type: form.get("vehicle_type"), capacity: Number(form.get("capacity")) }) });
+      const saved = await api("/profile/vehicle", { method: "PUT", body: JSON.stringify({
+        make: vehicleForm.make,
+        model: vehicleForm.model,
+        color: vehicleForm.color || null,
+        registration_number: vehicleForm.registration_number,
+        license_number: vehicleForm.license_number || null,
+        license_expiry: vehicleForm.license_expiry || null,
+        vehicle_type: vehicleForm.vehicle_type,
+        capacity: vehicleForm.capacity,
+      }) });
       setProfile((current) => ({
         profile: current?.profile || null,
         verification_status: current?.verification_status || "not_submitted",
-        vehicle: { ...saved, license_file_name: current?.vehicle?.license_file_name || null },
+        vehicle: { ...saved },
       }));
-      if (user) setUser({ ...user, role: "driver" });
-      setMessage("Vehicle saved.");
+      setVehicleForm((current) => ({ ...current, license_number: "", make: saved.make || current.make, model: saved.model, color: saved.color || "", license_expiry: saved.license_expiry || current.license_expiry }));
+      setDriverFormOpen(false);
+      if (user && user.role === "commuter") setUser({ ...user, role: "driver" });
+      setMessage("Vehicle details saved. Upload your driving licence to complete registration.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save vehicle", "error"); }
+    finally { setVehicleSaving(false); }
   }
+
   async function licenseUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setLicenseUploading(true);
     try {
       const result = await api("/profile/vehicle/license", { method: "POST", body: new FormData(event.currentTarget) });
-      setProfile((current) => current?.vehicle ? { ...current, vehicle: { ...current.vehicle, license_status: result.status } } : current);
+      setProfile((current) => current?.vehicle ? { ...current, vehicle: { ...current.vehicle, license_status: result.status, license_file_name: result.file_name } } : current);
+      licenseFormRef.current?.reset();
       setMessage("Driving licence submitted for review.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not upload driving licence", "error"); }
+    finally { setLicenseUploading(false); }
   }
+
   async function requestEmailOtp() {
     try {
       setEmailChallenge(await api("/auth/email-otp", { method: "POST" }));
       setMessage("Email verification code sent.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not send email code", "error"); }
   }
+
   async function verifyEmailOtp(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!emailChallenge) return;
@@ -801,87 +1662,273 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
       setMessage("Email verified.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Email verification failed", "error"); }
   }
+
+  const verificationStatus = user?.is_verified ? "approved" : profile?.verification_status || "not_submitted";
+  const verificationPending = profile?.verification_status === "pending";
+  const selectedCompany = companies.find((item) => item.name === company);
+  const companyHint = selectedCompany
+    ? `Use your work email at ${company} (for example name@${selectedCompany.domains[0]}).`
+    : "Select your company in Commuter details, save it, then verify your work email.";
+  const licenceApproved = profile?.vehicle?.license_status === "approved";
+  const driverRequirements = [
+    { label: "Work email verified", met: !!user?.is_verified },
+    { label: "Vehicle registered", met: !!profile?.vehicle },
+    { label: "Licence approved", met: licenceApproved },
+  ];
+
   return (
-    <main className="mx-auto max-w-5xl px-6 py-12">
-      <h1 className="text-4xl font-bold">Profile</h1>
+    <main className="page-shell max-w-6xl">
+      <p className="eyebrow">Your account</p>
+      <h1 className="page-title">Profile</h1>
+      {user && <div className="mt-5 flex flex-wrap items-center gap-4">
+        {user.photo_url ? <img src={user.photo_url} alt={`${user.name} profile photo`} className="h-20 w-20 shrink-0 rounded-2xl border border-[#d6e5db] object-cover shadow-sm" /> : <span className="grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-[#e3f2e8] text-2xl font-extrabold text-[#126b4b]">{user.name.trim().charAt(0).toUpperCase()}</span>}
+        <div className="min-w-0">
+          <p className="text-xl font-extrabold text-[#20362b]">{user.name}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-[#5d7067]">
+            {user.phone && <span className="inline-flex items-center gap-1.5"><Icon name="users" className="h-4 w-4" />{user.phone}</span>}
+            {user.email && <span className="inline-flex items-center gap-1.5"><Icon name="mail" className="h-4 w-4" />{user.email}</span>}
+            {company && <span className="inline-flex items-center gap-1.5"><Icon name="building" className="h-4 w-4" />{company}</span>}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <span className="badge badge-slate">{pretty(user.role)}</span>
+            <span className={badgeTone(verificationStatus)}>{verificationStatus === "approved" ? "Workplace verified" : `Verification ${pretty(verificationStatus)}`}</span>
+          </div>
+        </div>
+      </div>}
+
       <div className="mt-7 grid gap-6 md:grid-cols-2">
-        <form onSubmit={save} className="rounded-2xl border border-slate-200 bg-white p-6">
-          <h2 className="text-xl font-bold">Commuter details</h2>
-          <select name="workplace_id" value={workplaceId} onChange={(event) => setWorkplaceId(event.target.value)} className="input mt-5"><option value="">Select workplace</option>{workplaces.map((workplace) => <option key={workplace.id} value={workplace.id}>{workplace.name}</option>)}</select>
-          <input name="preferred_time" value={preferredTime} onChange={(event) => setPreferredTime(event.target.value)} placeholder="Preferred time, e.g. 09:00" className="input mt-4" />
-          <button className="mt-5 rounded-lg bg-slate-900 px-4 py-2 font-bold text-white">Save profile</button>
+        <section className="card self-start p-5 sm:p-6">
+          <h2 className="text-lg font-extrabold">Profile photo</h2>
+          <p className="mt-1 text-sm text-[#65766c]">Add a clear photo of your face. It shows in the header and on your profile when you sign in.</p>
+          <div className="mt-4 flex flex-wrap items-center gap-4">
+            {user?.photo_url ? <img src={user.photo_url} alt="Your profile photo" className="h-16 w-16 shrink-0 rounded-2xl border border-[#d6e5db] object-cover" /> : <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-[#e8f4eb] text-[#16845c]"><Icon name="camera" className="h-6 w-6" /></span>}
+            <form ref={photoFormRef} onSubmit={uploadPhoto} className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
+              <input name="file" type="file" accept="image/jpeg,image/png,image/webp" required aria-label="Profile photo file" className="input min-w-0 flex-1" />
+              <button disabled={photoUploading} className="btn btn-emerald btn-sm shrink-0">{photoUploading ? "Uploading..." : user?.photo_url ? "Change photo" : "Upload photo"}</button>
+            </form>
+            {user?.photo_url && <button type="button" onClick={removePhoto} disabled={photoUploading} className="btn btn-outline btn-sm shrink-0">Remove</button>}
+          </div>
+          <p className="mt-2 text-xs text-slate-500">JPG, PNG, or WebP, up to 2 MB.</p>
+        </section>
+
+        <form onSubmit={save} className="card p-5 sm:p-6">
+          <h2 className="text-lg font-extrabold">Commuter details</h2>
+          <p className="mt-1 text-sm text-[#65766c]">Choose your company, usual workplace, and preferred travel time.</p>
+          <label className="mt-5 block text-sm font-semibold">Company
+            <select name="company" required value={company} onChange={(event) => setCompany(event.target.value)} className="input mt-2">
+              <option value="">Select your company</option>
+              {companies.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+            <span className="mt-1 block text-xs font-normal text-slate-500">We check your work email domain against this company.</span>
+          </label>
+          <label className="mt-4 block text-sm font-semibold">Workplace
+            <select name="workplace_id" value={workplaceId} onChange={(event) => setWorkplaceId(event.target.value)} className="input mt-2">
+              <option value="">Select workplace</option>
+              {workplaces.map((workplace) => <option key={workplace.id} value={workplace.id}>{workplace.name}</option>)}
+            </select>
+          </label>
+          <label className="mt-4 block text-sm font-semibold">Preferred time
+            <input name="preferred_time" type="time" value={preferredTime} onChange={(event) => setPreferredTime(event.target.value)} className="input mt-2" />
+            <span className="mt-1 block text-xs font-normal text-slate-500">Optional, for example 09:00 for a morning commute.</span>
+          </label>
+          <button disabled={profileSaving} className="btn btn-primary mt-5">{profileSaving ? "Saving..." : "Save profile"}</button>
         </form>
-        <form onSubmit={verify} className="rounded-2xl border border-slate-200 bg-white p-6">
-          <h2 className="text-xl font-bold">Workplace verification</h2><p className="mt-2 text-sm text-slate-500">Status: {user?.is_verified ? "Approved" : profile?.verification_status.replace("_", " ") || "Not submitted"}</p>
-          <input name="evidence" required placeholder="Workplace email or employee evidence" className="input mt-5" />
-          <button className="mt-5 rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white">Submit verification</button>
-        </form>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6">
-          <h2 className="text-xl font-bold">Email verification <span className="text-sm font-normal text-slate-500">(optional)</span></h2>
-          <p className="mt-2 text-sm text-slate-500">{user?.email || "No email address added"}{user?.email ? ` · ${user.email_verified ? "Verified" : "Not verified"}` : ""}</p>
-          {user?.email && !user.email_verified && !emailChallenge && <button type="button" onClick={requestEmailOtp} className="mt-4 rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">Send email code</button>}
+
+        <section className="card p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">Workplace verification</h2>
+            <span className={badgeTone(verificationStatus)}>{verificationStatus === "not_submitted" ? "Not submitted" : pretty(verificationStatus)}</span>
+          </div>
+          <p className="mt-1 text-sm text-[#65766c]">Verify your work email with a one-time code. Drivers must complete this step before they can publish rides.</p>
+          {verificationStatus === "approved" ? <p className="mt-5 flex items-center gap-2 rounded-xl bg-[#edf8f1] px-4 py-3 text-sm font-semibold text-[#146c49]"><Icon name="check" className="h-4 w-4" />Your workplace is verified. You can book and offer rides.</p> : verificationPending ? <p className="mt-5 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">Your verification request is pending review.</p> : <>
+            <label className="mt-5 block text-sm font-semibold">Work email address
+              <input name="work_email" type="email" autoComplete="email" required value={workEmail} onChange={(event) => { setWorkEmail(event.target.value); setWorkplaceChallenge(null); setWorkplaceCode(""); }} placeholder={selectedCompany ? `name@${selectedCompany.domains[0]}` : "name@company.com"} className="input mt-2" />
+            </label>
+            <p className="mt-1.5 text-xs text-[#6b7c73]">{companyHint}</p>
+            {!workplaceChallenge ? <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending || !workEmail || !company} className="btn btn-emerald mt-4">{workplaceSending ? "Sending code..." : "Send code to work email"}</button> : <>
+              <p className="mt-4 text-sm text-slate-600">Enter the 6-digit code sent to {workEmail}. It expires in 5 minutes.</p>
+              {workplaceChallenge.dev_code && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">Local development code: <strong>{workplaceChallenge.dev_code}</strong></p>}
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={workplaceCode} onChange={(event) => setWorkplaceCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" aria-label="Work email verification code" className="input min-w-0 text-center tracking-[0.3em]" />
+                <button type="button" onClick={verifyWorkEmail} disabled={workplaceCode.length !== 6 || workplaceVerifying} className="btn btn-emerald btn-sm shrink-0">{workplaceVerifying ? "Verifying..." : "Verify work email"}</button>
+              </div>
+              <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending} className="mt-3 text-sm font-semibold text-emerald-700 disabled:opacity-50">{workplaceSending ? "Sending..." : "Send a new code"}</button>
+            </>}
+            <p className="mt-3 text-xs text-slate-500">The email domain must match the company saved in Commuter details. You can change your company there if needed.</p>
+          </>}
+        </section>
+
+        <section className="card p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">Email verification <span className="text-sm font-normal text-slate-500">(optional)</span></h2>
+            {user?.email && <span className={badgeTone(user.email_verified ? "approved" : "pending")}>{user.email_verified ? "Verified" : "Not verified"}</span>}
+          </div>
+          <p className="mt-2 flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="mail" className="h-4 w-4" />{user?.email || "No email address added"}</p>
+          {user?.email && !user.email_verified && !emailChallenge && <button type="button" onClick={requestEmailOtp} className="btn btn-outline btn-sm mt-4">Send email code</button>}
           {emailChallenge && <form onSubmit={verifyEmailOtp} className="mt-4 space-y-3">
             {emailChallenge.dev_code && <p className="rounded-lg bg-amber-50 p-3 text-sm">Local development code: <strong>{emailChallenge.dev_code}</strong></p>}
-            <input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required placeholder="6-digit code" className="input" />
-            <button className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white">Verify email</button>
+            <input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required placeholder="6-digit code" aria-label="Email verification code" className="input" />
+            <button className="btn btn-emerald btn-sm">Verify email</button>
           </form>}
         </section>
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 md:col-span-2">
-          <h2 className="text-xl font-bold">Driver setup</h2>
-          <form onSubmit={vehicle} className="mt-4">
-            <div className="grid gap-4 md:grid-cols-3">
-              <input name="model" required defaultValue={profile?.vehicle?.model || ""} placeholder="Make and model" className="input" />
-              <select name="vehicle_type" value={vehicleType} onChange={(event) => {
-                const nextType = event.target.value;
-                setVehicleType(nextType);
-                setCapacity(nextType === "two_wheeler" ? 2 : 4);
-              }} className="input"><option value="two_wheeler">Two-wheeler</option><option value="four_wheeler">Four-wheeler</option></select>
-              <select name="capacity" value={capacity} onChange={(event) => setCapacity(Number(event.target.value))} className="input">
-                {(vehicleType === "two_wheeler" ? [2] : [4, 6, 7]).map((seats) => <option key={seats} value={seats}>{seats} seats</option>)}
-              </select>
+
+        <section className="card p-5 sm:p-6 md:col-span-2">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="eyebrow">Driver onboarding</p>
+              <h2 className="mt-1 text-lg font-extrabold">{profile?.vehicle ? "Your vehicle" : "Register as a driver"}</h2>
+              <p className="mt-1 text-sm text-[#65766c]">Complete workplace verification, add your vehicle, and submit your driving licence for approval.</p>
             </div>
-            <button className="mt-4 rounded-lg bg-slate-900 px-4 py-2 font-bold text-white">Save vehicle</button>
-          </form>
-          <p className="mt-4 text-sm text-slate-500">Driving licence status: <strong>{profile?.vehicle?.license_status || "Vehicle not registered"}</strong></p>
-          {profile?.vehicle && <form onSubmit={licenseUpload} className="mt-4 flex flex-col gap-3 sm:flex-row">
-            <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required className="input" />
-            <button className="shrink-0 rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white">Upload licence</button>
+            {profile?.vehicle && <span className={badgeTone(profile.vehicle.license_status)}>{profile.vehicle.license_status === "not_submitted" ? "Licence not submitted" : `Licence ${pretty(profile.vehicle.license_status)}`}</span>}
+          </div>
+
+          <div className="mt-5 grid gap-2 sm:grid-cols-3">
+            {driverRequirements.map((requirement, index) => (
+              <div key={requirement.label} className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${requirement.met ? "bg-[#edf8f1] text-[#146c49]" : "bg-[#f5f7f5] text-[#6b7c73]"}`}>
+                <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-extrabold ${requirement.met ? "bg-[#16845c] text-white" : "bg-[#e2e9e3] text-[#7a8b82]"}`}>{requirement.met ? <Icon name="check" className="h-3.5 w-3.5" /> : index + 1}</span>
+                {requirement.label}
+              </div>
+            ))}
+          </div>
+
+          {profile && !profile.vehicle && !driverFormOpen && <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#f3f8f4] p-5">
+            <p className="max-w-md text-sm text-[#5d7067]">{user?.is_verified ? "Ready to share rides? Register your two- or four-wheeler, then upload your licence." : "First verify your work email above. After that, you can register your vehicle as a driver."}</p>
+            <button type="button" onClick={() => setDriverFormOpen(true)} disabled={!user?.is_verified} title={user?.is_verified ? undefined : "Verify your work email first"} className="btn btn-primary btn-sm">Register as a driver</button>
+          </div>}
+
+          {profile?.vehicle && !driverFormOpen && <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#f3f8f4] p-5">
+            <div>
+              <p className="font-bold">{[profile.vehicle.make, profile.vehicle.model].filter(Boolean).join(" ")}</p>
+              <p className="mt-1 text-sm text-[#5d7067]">{profile.vehicle.registration_number || "Registration number not added"} · {profile.vehicle.vehicle_type === "two_wheeler" ? "Two-wheeler" : "Four-wheeler"} · {profile.vehicle.capacity} seats{profile.vehicle.color ? ` · ${profile.vehicle.color}` : ""}</p>
+              {profile.vehicle.license_expiry && <p className="mt-1 text-xs text-slate-500">Licence valid until {profile.vehicle.license_expiry}</p>}
+              {profile.vehicle.license_file_name && <p className="mt-1 text-xs text-slate-500">Licence file: {profile.vehicle.license_file_name}</p>}
+            </div>
+            <button type="button" onClick={() => setDriverFormOpen(true)} className="btn btn-outline btn-sm">Edit vehicle</button>
+          </div>}
+
+          {driverFormOpen && <form onSubmit={vehicle} className="mt-5 space-y-4">
+            <h3 className="font-bold">Vehicle details</h3>
+            {!profile?.vehicle && !user?.is_verified && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Verify your work email in Workplace verification before you register as a driver.</p>}
+            <VehicleFields
+              idPrefix="profile-vehicle"
+              value={vehicleForm}
+              onChange={(patch) => setVehicleForm((current) => ({ ...current, ...patch }))}
+              licenseNumberSet={profile?.vehicle?.license_number_set}
+            />
+            <p className="text-xs text-slate-500">Capacity includes only the seats available to passengers. Your make, model, colour, and registration number help commuters recognise your vehicle.</p>
+            <div className="flex flex-wrap gap-3">
+              <button disabled={vehicleSaving || (!profile?.vehicle && !user?.is_verified)} className="btn btn-primary btn-sm">{vehicleSaving ? "Saving..." : profile?.vehicle ? "Save vehicle changes" : "Save vehicle and continue"}</button>
+              {(profile?.vehicle || driverFormOpen) && <button type="button" onClick={resetDriverForm} className="btn btn-outline btn-sm">Cancel</button>}
+            </div>
           </form>}
-          <p className="mt-2 text-xs text-slate-500">PDF, JPG, or PNG · up to 5 MB · visible only to administrators.</p>
-        </div>
+
+          {profile?.vehicle && <div className="mt-6 border-t border-slate-200 pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold">Driving licence verification</h3>
+              <span className="text-sm capitalize text-slate-600">{pretty(profile.vehicle.license_status)}</span>
+            </div>
+            {profile.vehicle.license_status === "approved" ? <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-emerald-700"><Icon name="check" className="h-4 w-4" />Your driving licence has been approved.</p> : <>
+              <p className="mt-2 text-sm text-[#65766c]">Upload a clear photo or PDF. An administrator will review it before you can offer rides.</p>
+              <form ref={licenseFormRef} onSubmit={licenseUpload} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+                <label className="block flex-1 text-sm font-semibold">Driving licence (PDF, JPG, or PNG)
+                  <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required className="input mt-2" />
+                </label>
+                <button disabled={licenseUploading} className="btn btn-emerald shrink-0">{licenseUploading ? "Uploading..." : profile.vehicle.license_status === "pending" ? "Replace licence" : "Upload for verification"}</button>
+              </form>
+            </>}
+            <p className="mt-2 text-xs text-slate-500">Maximum file size: 5 MB. Your licence is stored privately and visible only to administrators.</p>
+          </div>}
+        </section>
       </div>
     </main>
   );
 }
 
+type AdminVerification = {
+  id: number;
+  user_id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  company: string | null;
+  method: string;
+  work_email: string | null;
+  evidence: string | null;
+  status: string;
+};
+type AdminLicense = {
+  id: number;
+  owner_id: number;
+  owner_name: string;
+  owner_email: string | null;
+  owner_phone: string | null;
+  company: string | null;
+  vehicle_type: string;
+  make: string | null;
+  model: string;
+  color: string | null;
+  license_expiry: string | null;
+  registration_number: string | null;
+  capacity: number;
+  file_name: string;
+  uploaded_at: string | null;
+};
+type AdminOverview = {
+  stats: {
+    pending_verifications: number;
+    pending_licenses: number;
+    pending_approvals: number;
+    total_users: number;
+    verified_users: number;
+    total_drivers: number;
+    scheduled_rides: number;
+    total_bookings: number;
+    pending_bookings: number;
+  };
+  pending_verifications: AdminVerification[];
+  pending_licenses: AdminLicense[];
+  recent_users: { id: number; name: string; role: string; company: string | null; is_verified: boolean; phone: string | null }[];
+};
+
 function Admin({ setMessage }: { setMessage: MessageHandler }) {
-  const [items, setItems] = useState<{ id: number; name: string; evidence: string; status: string }[]>([]);
-  const [licenses, setLicenses] = useState<{ id: number; owner_name: string; vehicle_type: string; model: string; capacity: number; file_name: string }[]>([]);
-  useEffect(() => {
-    void Promise.all([api("/admin/verifications"), api("/admin/licenses")])
-      .then(([verifications, pendingLicenses]) => {
-        setItems(verifications);
-        setLicenses(pendingLicenses);
-      })
-      .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load admin queue", "error"));
-  }, [setMessage]);
-  async function reload() {
+  const [data, setData] = useState<AdminOverview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
     try {
-      const [verifications, pendingLicenses] = await Promise.all([api("/admin/verifications"), api("/admin/licenses")]);
-      setItems(verifications);
-      setLicenses(pendingLicenses);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not refresh admin queue", "error"); }
-  }
+      setData(await api("/admin/overview"));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"); }
+    finally { setLoading(false); }
+  }, [setMessage]);
+
+  useEffect(() => {
+    api("/admin/overview")
+      .then(setData)
+      .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"))
+      .finally(() => setLoading(false));
+  }, [setMessage]);
+
   async function decide(id: number, approved: boolean) {
-    try { await api(`/admin/verifications/${id}/decision?approved=${approved}`, { method: "POST" }); setMessage(approved ? "Workplace verification approved." : "Workplace verification rejected."); reload(); } catch (error) { setMessage(error instanceof Error ? error.message : "Decision failed", "error"); }
+    setBusy(`verification-${id}`);
+    try {
+      await api(`/admin/verifications/${id}/decision?approved=${approved}`, { method: "POST" });
+      setMessage(approved ? "Workplace verification approved." : "Workplace verification rejected.");
+      await reload();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Decision failed", "error"); }
+    finally { setBusy(null); }
   }
+
   async function decideLicense(id: number, approved: boolean) {
+    setBusy(`license-${id}`);
     try {
       await api(`/admin/licenses/${id}/decision?approved=${approved}`, { method: "POST" });
       setMessage(approved ? "Driving licence approved." : "Driving licence rejected.");
-      reload();
+      await reload();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Decision failed", "error"); }
+    finally { setBusy(null); }
   }
+
   async function openLicense(id: number) {
     const documentWindow = window.open("about:blank", "_blank");
     if (!documentWindow) {
@@ -891,7 +1938,7 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
     documentWindow.opener = null;
     try {
       const response = await fetch(`/api/admin/licenses/${id}/document`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem(tokenKey)}` },
+        credentials: "same-origin",
       });
       if (!response.ok) throw new Error("Could not open driving licence");
       const url = URL.createObjectURL(await response.blob());
@@ -902,28 +1949,127 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
       setMessage(error instanceof Error ? error.message : "Could not open driving licence", "error");
     }
   }
+
+  const stats = data?.stats;
+  const statCards = stats ? [
+    { label: "Pending approvals", value: stats.pending_approvals, hint: "Needs your review", tone: "amber", icon: "alert" as const },
+    { label: "Workplace verifications", value: stats.pending_verifications, hint: "Pending requests", tone: "amber", icon: "building" as const },
+    { label: "Driving licences", value: stats.pending_licenses, hint: "Documents to review", tone: "amber", icon: "shield" as const },
+    { label: "Total users", value: stats.total_users, hint: `${stats.verified_users} verified`, tone: "slate", icon: "users" as const },
+    { label: "Drivers", value: stats.total_drivers, hint: "Registered drivers", tone: "green", icon: "car" as const },
+    { label: "Scheduled rides", value: stats.scheduled_rides, hint: `${stats.pending_bookings} booking requests`, tone: "green", icon: "route" as const },
+  ] : [];
+  const statTone: Record<string, string> = {
+    amber: "border-amber-200 bg-amber-50",
+    green: "border-[#cfe5d6] bg-[#f1f9f3]",
+    slate: "border-[#e2e9e3] bg-white",
+  };
+
   return (
-    <main className="mx-auto max-w-5xl px-6 py-12">
-      <h1 className="text-4xl font-bold">Administrator</h1>
-      <h2 className="mt-8 text-xl font-bold">Workplace verifications</h2>
-      <div className="mt-4 grid gap-4">{items.map((item) => <article key={item.id} className="rounded-2xl border border-slate-200 bg-white p-6">
-        <p className="font-bold">{item.name}</p><p className="mt-2 text-sm text-slate-600">{item.evidence}</p>
-        <div className="mt-4 flex gap-3"><button onClick={() => decide(item.id, true)} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white">Approve</button><button onClick={() => decide(item.id, false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">Reject</button></div>
-      </article>)}
-        {!items.length && <p className="text-slate-500">No pending verification requests.</p>}
-      </div>
-      <h2 className="mt-10 text-xl font-bold">Driving licence reviews</h2>
-      <div className="mt-4 grid gap-4">{licenses.map((license) => <article key={license.id} className="rounded-2xl border border-slate-200 bg-white p-6">
-        <p className="font-bold">{license.owner_name} · {license.model}</p>
-        <p className="mt-1 text-sm capitalize text-slate-500">{license.vehicle_type.replace("_", " ")} · {license.capacity} seats · {license.file_name}</p>
-        <div className="mt-4 flex flex-wrap gap-3">
-          <button onClick={() => openLicense(license.id)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">View document</button>
-          <button onClick={() => decideLicense(license.id, true)} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white">Approve</button>
-          <button onClick={() => decideLicense(license.id, false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold">Reject</button>
+    <main className="page-shell max-w-6xl">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="eyebrow">Administration</p>
+          <h1 className="page-title">Admin dashboard</h1>
+          <p className="mt-2 text-[#64766c]">See pending approvals at a glance, then review workplace verification and driving licence requests.</p>
         </div>
-      </article>)}
-        {!licenses.length && <p className="text-slate-500">No pending driving licences.</p>}
+        <button type="button" onClick={() => { setLoading(true); void reload(); }} disabled={loading} className="btn btn-outline btn-sm"><Icon name="refresh" className="h-4 w-4" />Refresh</button>
       </div>
+
+      {loading && !data && <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {[1, 2, 3, 4, 5, 6].map((item) => <div key={item} className="card p-5" aria-hidden="true"><div className="skeleton h-4 w-1/2" /><div className="skeleton mt-3 h-8 w-20" /><div className="skeleton mt-2 h-3 w-2/3" /></div>)}
+        <p className="sr-only" role="status">Loading admin dashboard...</p>
+      </div>}
+
+      {data && <>
+        <section className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Overview">
+          {statCards.map((card) => (
+            <article key={card.label} className={`rounded-2xl border p-5 shadow-sm ${statTone[card.tone]}`}>
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#5d7067]">{card.label}</p>
+                <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${card.tone === "amber" ? "bg-amber-100 text-amber-800" : "bg-[#e8f4eb] text-[#16845c]"}`}><Icon name={card.icon} className="h-5 w-5" /></span>
+              </div>
+              <p className={`mt-3 text-3xl font-extrabold tracking-tight ${card.tone === "amber" ? "text-[#7a4a06]" : "text-[#172b23]"}`}>{card.value}</p>
+              <p className="mt-1 text-xs font-semibold text-[#65766c]">{card.hint}</p>
+            </article>
+          ))}
+        </section>
+
+        <section className="mt-10" id="verifications">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <h2 className="text-xl font-extrabold">Workplace verifications</h2>
+              <span className={data.pending_verifications.length ? "badge badge-amber" : "badge badge-green"}>{data.pending_verifications.length} pending</span>
+            </div>
+            <a href="#licenses" className="btn btn-outline btn-sm">Go to licence reviews</a>
+          </div>
+          <div className="mt-4 grid gap-4">{data.pending_verifications.map((item) => <article key={item.id} className="card p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="font-bold">{item.name}</p>
+                <p className="mt-1 text-sm text-[#65766c]">{item.company || "No company selected"}{item.email ? ` · ${item.email}` : ""}{item.phone ? ` · ${item.phone}` : ""}</p>
+              </div>
+              <span className="badge badge-amber">Pending</span>
+            </div>
+            {item.work_email && <p className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-[#31443a]"><Icon name="mail" className="h-4 w-4 text-[#16845c]" />{item.work_email}</p>}
+            <p className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-[#f7faf8] px-4 py-3 text-sm text-[#5d7067]">{item.evidence || "No evidence added"}</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button disabled={busy === `verification-${item.id}`} onClick={() => decide(item.id, true)} className="btn btn-emerald btn-sm">{busy === `verification-${item.id}` ? "Saving..." : "Approve"}</button>
+              <button disabled={busy === `verification-${item.id}`} onClick={() => decide(item.id, false)} className="btn btn-outline btn-sm">Reject</button>
+            </div>
+          </article>)}
+            {!data.pending_verifications.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending verification requests.</p>}
+          </div>
+        </section>
+
+        <section className="mt-10" id="licenses">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <h2 className="text-xl font-extrabold">Driving licence reviews</h2>
+              <span className={data.pending_licenses.length ? "badge badge-amber" : "badge badge-green"}>{data.pending_licenses.length} pending</span>
+            </div>
+            <a href="#verifications" className="btn btn-outline btn-sm">Back to verifications</a>
+          </div>
+          <div className="mt-4 grid gap-4">{data.pending_licenses.map((license) => <article key={license.id} className="card p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="font-bold">{license.owner_name} · {[license.make, license.model].filter(Boolean).join(" ")}</p>
+                <p className="mt-1 text-sm text-[#65766c]">{license.company || "No company"}{license.owner_phone ? ` · ${license.owner_phone}` : ""}{license.owner_email ? ` · ${license.owner_email}` : ""}</p>
+                <p className="mt-1 text-sm text-[#65766c]">{license.vehicle_type === "two_wheeler" ? "Two-wheeler" : "Four-wheeler"} · {license.registration_number || "No registration number"} · {license.capacity} seats{license.color ? ` · ${license.color}` : ""}{license.license_expiry ? ` · Licence valid to ${license.license_expiry}` : ""}</p>
+                {license.uploaded_at && <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[#7a8b82]"><Icon name="clock" className="h-3.5 w-3.5" />Uploaded {formatDeparture(license.uploaded_at)}</p>}
+              </div>
+              <span className="badge badge-amber">Pending</span>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button onClick={() => openLicense(license.id)} className="btn btn-outline btn-sm">View document</button>
+              <button disabled={busy === `license-${license.id}`} onClick={() => decideLicense(license.id, true)} className="btn btn-emerald btn-sm">{busy === `license-${license.id}` ? "Saving..." : "Approve"}</button>
+              <button disabled={busy === `license-${license.id}`} onClick={() => decideLicense(license.id, false)} className="btn btn-outline btn-sm">Reject</button>
+            </div>
+          </article>)}
+            {!data.pending_licenses.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending driving licences.</p>}
+          </div>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xl font-extrabold">Recent users</h2>
+          <div className="card mt-4 divide-y divide-[#edf1ee] p-2">
+            {data.recent_users.map((account) => <div key={account.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-3">
+              <div className="flex items-center gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#e3f2e8] text-xs font-extrabold text-[#126b4b]">{account.name.trim().charAt(0).toUpperCase()}</span>
+                <div>
+                  <p className="text-sm font-bold">{account.name}</p>
+                  <p className="text-xs text-[#65766c]">{account.company || "No company"}{account.phone ? ` · ${account.phone}` : ""}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="badge badge-slate">{pretty(account.role)}</span>
+                <span className={account.is_verified ? "badge badge-green" : "badge badge-amber"}>{account.is_verified ? "Verified" : "Unverified"}</span>
+              </div>
+            </div>)}
+            {!data.recent_users.length && <p className="p-4 text-center text-sm text-[#64766c]">No users yet.</p>}
+          </div>
+        </section>
+      </>}
     </main>
   );
 }

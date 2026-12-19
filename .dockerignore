@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+.pytest_cache
+**/__pycache__
+**/*.py[cod]
+**/*.db
+backend/private_uploads
+backend/tests
