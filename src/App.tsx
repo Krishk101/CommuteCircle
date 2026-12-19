@@ -66,7 +66,7 @@ async function api(path: string, options: RequestInit = {}) {
     const message = typeof detail === "string"
       ? detail
       : response.status >= 500
-        ? "The service is temporarily unavailable. Please try again shortly."
+        ? "The CommuteCircle API is unavailable. Start the backend with `npm run dev:api` and try again."
         : "We could not complete that request. Check the details and try again.";
     throw new Error(message);
   }
