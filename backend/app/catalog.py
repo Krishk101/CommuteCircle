@@ -99,6 +99,14 @@ VEHICLE_BRANDS: dict[str, dict[str, list[str]]] = {
 }
 
 
+PUBLIC_EMAIL_DOMAINS = {
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.in", "yahoo.co.in",
+    "outlook.com", "hotmail.com", "live.com", "msn.com", "icloud.com",
+    "me.com", "mac.com", "rediffmail.com", "proton.me", "protonmail.com",
+    "aol.com", "mail.com", "yandex.com", "zoho.com",
+}
+
+
 def company_domains(company_name: str | None) -> list[str]:
     if not company_name:
         return []
@@ -106,9 +114,15 @@ def company_domains(company_name: str | None) -> list[str]:
     return list(company["domains"]) if company else []
 
 
+def is_listed_company(company_name: str | None) -> bool:
+    return bool(company_name) and company_name.strip().casefold() in COMPANY_BY_NAME
+
+
 def email_matches_company(work_email: str, company_name: str | None) -> bool:
     domains = company_domains(company_name)
-    if not domains:
-        return True
     domain = work_email.rsplit("@", 1)[-1].lower()
+    if not domains:
+        # A company entered by hand has no known domains. Accept a work email
+        # domain, but reject personal email providers. An admin then reviews it.
+        return domain not in PUBLIC_EMAIL_DOMAINS
     return domain in domains

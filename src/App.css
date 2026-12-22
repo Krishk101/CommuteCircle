@@ -1,22 +1,112 @@
 .site-header {
-  box-shadow: 0 8px 26px rgb(22 46 32 / 4%);
+  border-bottom: 1px solid rgb(255 255 255 / 8%);
+  background: linear-gradient(180deg, #0c2018 0%, #10291f 100%);
+  color: #fff;
+  box-shadow: 0 10px 30px rgb(8 23 15 / 18%);
 }
 
-.nav-link {
+.brand-mark {
+  background: linear-gradient(145deg, #a4edbd, #3fbf7f);
+  color: #0c2c1e;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 45%), 0 6px 16px rgb(0 0 0 / 25%);
+}
+
+.topnav-link {
   display: inline-flex;
-  min-height: 42px;
+  min-height: 38px;
   align-items: center;
-  gap: 0.5rem;
-  border-radius: 0.75rem;
-  padding: 0.625rem 0.8rem;
-  text-align: left;
+  gap: 0.4rem;
+  border-radius: 999px;
+  padding: 0.45rem 0.95rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #c9d9cf;
+  white-space: nowrap;
   transition: background-color 160ms ease, color 160ms ease;
 }
 
-.nav-link:hover,
-.nav-link-active {
-  background: #edf5ef;
-  color: #116b49;
+.topnav-link:hover {
+  background: rgb(255 255 255 / 7%);
+  color: #fff;
+}
+
+.topnav-link-active {
+  background: rgb(164 237 189 / 14%);
+  color: #a4edbd;
+  box-shadow: inset 0 0 0 1px rgb(164 237 189 / 28%);
+}
+
+.header-icon {
+  display: grid;
+  height: 2.5rem;
+  width: 2.5rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 5%);
+  color: #e6f1ea;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.header-icon:hover {
+  border-color: rgb(255 255 255 / 25%);
+  background: rgb(255 255 255 / 12%);
+}
+
+.header-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 5%);
+  padding: 0.25rem 0.6rem 0.25rem 0.25rem;
+  color: #fff;
+  transition: background-color 160ms ease;
+}
+
+.header-account:hover {
+  background: rgb(255 255 255 / 12%);
+}
+
+.usermenu-link {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.6rem;
+  border-radius: 0.7rem;
+  padding: 0.6rem 0.75rem;
+  text-align: left;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #2c4137;
+  transition: background-color 140ms ease;
+}
+
+.usermenu-link:hover {
+  background: #f1f6f2;
+}
+
+.mobile-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  border-radius: 0.8rem;
+  padding: 0.7rem 0.8rem;
+  text-align: left;
+  color: #dce8e0;
+  transition: background-color 140ms ease;
+}
+
+.mobile-nav-link:hover {
+  background: rgb(255 255 255 / 8%);
+  color: #fff;
+}
+
+.chat-header {
+  background:
+    radial-gradient(circle at 88% -20%, rgb(63 191 127 / 32%), transparent 16rem),
+    linear-gradient(135deg, #0e241b, #184232);
 }
 
 .footer-link {
@@ -59,6 +149,19 @@
 
 .ride-photo-card {
   animation: card-arrive 650ms 120ms both;
+}
+
+.ride-photo-tile {
+  border: 1px solid rgb(255 255 255 / 16%);
+  background: rgb(255 255 255 / 8%);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 18%);
+  backdrop-filter: blur(10px);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.ride-photo-tile:hover {
+  border-color: rgb(143 226 174 / 45%);
+  background: rgb(255 255 255 / 12%);
 }
 
 .soft-card,

@@ -4,9 +4,13 @@ CommuteCircle is a Delhi NCR workplace ride-sharing application built with React
 
 ## What it does
 
-- Phone-first account signup with India +91 numbers, password guidance, company selection, and one-time verification
-- Commuter profiles with optional profile photo, work-email verification with a one-time code, ride search, bookings, and dashboards
-- Driver onboarding for two-wheelers and four-wheelers with brand and model lists, licence expiry, private driving-licence review, and vehicle registration checks
+- Phone-first account signup with India +91 numbers, password guidance, company selection from a list or by typing a name, and one-time verification
+- Commuter profiles with optional profile photo, free-text company and workplace with suggestions, work-email verification with a one-time code, ride search, bookings, and dashboards
+- Driver onboarding for two-wheelers and four-wheelers with suggested brand and model lists (or typed values), licence expiry, private driving-licence review, and vehicle registration checks
+- Work-email verification: listed company domains are checked automatically; a company typed by hand goes to an administrator for review
+- Free or paid rides (price per person), with in-app chat between the driver and commuter to agree on the price, pickup point, and drop point
+- Phone numbers are shared between the driver and commuter only after the driver accepts a booking
+- In-app notifications for new chat messages, booking requests and decisions, accepted rides, cancellations, published rides, and verification or licence reviews
 - Admin dashboard with pending approval counts, verification and licence review queues, and recent users
 - One-off and recurring rides, seat reservation, and approximate pickup privacy until a booking is accepted
 - Suggested pickup and destination locations across Delhi, Noida, Greater Noida, Gurugram, Faridabad, Ghaziabad, and nearby NCR towns
@@ -50,7 +54,7 @@ npm run build
 
 ## Photo credits
 
-The locally hosted commute photos are from [Unsplash](https://unsplash.com/license): carpool city drive by Prasad Panchakshari, scooter at India Gate by Ather Energy, Indian city street by Lukas Kienzler, and evening drive photo from Unsplash. Images are stored locally in `public/images` so the app does not depend on external image hosts.
+The locally hosted commute photos are from [Unsplash](https://unsplash.com/license): auto-rickshaws near Rashtrapati Bhavan in New Delhi by Laurentiu Morariu, highway sedan and motorcycle photos from Unsplash, and evening drive photo from Unsplash. Images are stored locally in `public/images` so the app does not depend on external image hosts.
 
 ## Before a public launch
 

@@ -80,6 +80,7 @@ def initialize_database():
         },
         "commuter_profiles": {
             "company": "VARCHAR(160)",
+            "custom_workplace": "VARCHAR(160)",
         },
         "verifications": {
             "work_email": "VARCHAR(255)",
@@ -100,6 +101,10 @@ def initialize_database():
             "license_status": "VARCHAR(30) NOT NULL DEFAULT 'not_submitted'",
             "license_uploaded_at": "TIMESTAMP",
             "license_reviewed_at": "TIMESTAMP",
+        },
+        "rides": {
+            "price_type": "VARCHAR(10) NOT NULL DEFAULT 'free'",
+            "price_per_seat": "INTEGER",
         },
     }
     with engine.begin() as connection:
