@@ -24,11 +24,11 @@ from sqlalchemy.orm import Session, selectinload
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-from .catalog import COMPANIES, VEHICLE_BRANDS, company_domains, email_matches_company
+from .catalog import COMPANIES, VEHICLE_BRANDS, company_domains, email_matches_company, is_listed_company
 from .database import engine, initialize_database, get_db, SessionLocal
-from .models import Booking, CommuterProfile, OtpChallenge, RecurrenceRule, Ride, User, Verification, Vehicle, Workplace, utc_now
+from .models import Booking, ChatMessage, CommuterProfile, Notification, OtpChallenge, RecurrenceRule, Ride, User, Verification, Vehicle, Workplace, utc_now
 from .schemas import (
-    LoginRequest, ProfileRequest, RegisterRequest, RideRequest, SignupOtpRequest,
+    ChatMessageRequest, LoginRequest, ProfileRequest, RegisterRequest, RideRequest, SignupOtpRequest,
     OtpResendRequest, OtpVerifyRequest, VerificationRequest, VehicleRequest,
     WorkplaceEmailRequest, WorkplaceEmailVerifyRequest,
 )
@@ -405,12 +405,31 @@ def ride_payload(ride: Ride, db: Session, user: User | None = None, vehicle_type
         "total_seats": ride.total_seats,
         "available_seats": max(0, ride.available_seats),
         "status": ride.status,
+        "price_type": ride.price_type or "free",
+        "price_per_seat": ride.price_per_seat,
         "pickup_location": (
             ride.pickup_location or "Pickup details shared after acceptance"
             if can_see_pickup
             else "Approximate location until booking is confirmed"
         ),
         "confirmed_passengers": confirmed,
+    }
+
+
+def notify(db: Session, user_id: int, kind: str, title: str, body: str, booking_id: int | None = None):
+    if user_id:
+        db.add(Notification(user_id=user_id, kind=kind, title=title, body=body, booking_id=booking_id))
+
+
+def notification_payload(row: Notification) -> dict:
+    return {
+        "id": row.id,
+        "kind": row.kind,
+        "title": row.title,
+        "body": row.body,
+        "booking_id": row.booking_id,
+        "is_read": row.is_read,
+        "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
     }
 
 
@@ -586,11 +605,13 @@ def get_profile(user: User = Depends(current_user), db: Session = Depends(get_db
     verification = db.scalar(
         select(Verification).where(Verification.user_id == user.id).order_by(Verification.id.desc())
     )
+    workplace = db.get(Workplace, profile.workplace_id) if profile and profile.workplace_id else None
     return {
         "user": user_payload(user),
         "verification_status": verification.status if verification else "not_submitted",
         "profile": {
             "workplace_id": profile.workplace_id if profile else None,
+            "workplace_name": (workplace.name if workplace else None) or (profile.custom_workplace if profile else None),
             "preferred_time": profile.preferred_time if profile else None,
             "phone": profile.phone if profile else None,
             "company": profile.company if profile else None,
@@ -620,6 +641,18 @@ def update_profile(data: ProfileRequest, user: User = Depends(current_user), db:
     if data.workplace_id is not None and db.get(Workplace, data.workplace_id) is None:
         raise HTTPException(status_code=422, detail="Choose a valid workplace")
     profile.workplace_id = data.workplace_id
+    if data.workplace_name:
+        matched_workplace = db.scalar(
+            select(Workplace).where(func.lower(Workplace.name) == data.workplace_name.lower()).order_by(Workplace.id)
+        )
+        if matched_workplace:
+            profile.workplace_id = matched_workplace.id
+            profile.custom_workplace = None
+        else:
+            profile.workplace_id = None
+            profile.custom_workplace = data.workplace_name
+    else:
+        profile.custom_workplace = None
     profile.preferred_time = data.preferred_time or None
     profile.phone = data.phone or None
     if "company" in data.model_fields_set:
@@ -726,6 +759,7 @@ def update_vehicle(data: VehicleRequest, user: User = Depends(current_user), db:
         ))
         if existing_license:
             raise HTTPException(status_code=409, detail="This driving licence number is already registered")
+    new_vehicle = vehicle is None
     if not vehicle:
         vehicle = Vehicle(owner_id=user.id)
         db.add(vehicle)
@@ -766,6 +800,8 @@ def update_vehicle(data: VehicleRequest, user: User = Depends(current_user), db:
     vehicle.vehicle_type = data.vehicle_type
     if user.role == "commuter":
         user.role = "driver"
+    if new_vehicle:
+        notify(db, user.id, "driver", "Driver profile started", f"Your {make or 'vehicle'} {data.model} is saved. Upload your driving licence so an administrator can review it.")
     try:
         db.commit()
     except IntegrityError as error:
@@ -829,6 +865,7 @@ def upload_driver_license(
     vehicle.license_status = "pending"
     vehicle.license_uploaded_at = utc_now()
     vehicle.license_reviewed_at = None
+    notify(db, user.id, "licence", "Driving licence submitted", "An administrator will review your licence. We will notify you when it is approved.")
     try:
         db.commit()
     except IntegrityError as error:
@@ -873,10 +910,14 @@ def send_workplace_email_otp(data: WorkplaceEmailRequest, user: User = Depends(c
     company = profile.company if profile else None
     if not company:
         raise HTTPException(status_code=422, detail="Select your company in your profile before workplace verification")
+    domains = company_domains(company)
     if not email_matches_company(data.work_email, company):
-        domains = company_domains(company)
-        example = f" (for example name@{domains[0]})" if domains else ""
-        raise HTTPException(status_code=422, detail=f"Use your {company} work email address{example}")
+        if domains:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Use your {company} work email address (for example name@{domains[0]})",
+            )
+        raise HTTPException(status_code=422, detail="Use your work email address, not a personal email address")
     challenge = create_otp_challenge(
         db, purpose="workplace_email", channel="email", destination=data.work_email,
         email=data.work_email, user_id=user.id,
@@ -896,13 +937,23 @@ def verify_workplace_email(data: WorkplaceEmailVerifyRequest, user: User = Depen
     if pending:
         raise HTTPException(status_code=409, detail="A verification request is already pending review")
     challenge.consumed = True
-    db.add(Verification(
-        user_id=user.id, method="workplace_email", status="approved",
-        evidence=challenge.email, work_email=challenge.email, reviewed_at=utc_now(),
-    ))
-    user.is_verified = True
+    profile = db.scalar(select(CommuterProfile).where(CommuterProfile.user_id == user.id))
+    if is_listed_company(profile.company if profile else None):
+        db.add(Verification(
+            user_id=user.id, method="workplace_email", status="approved",
+            evidence=challenge.email, work_email=challenge.email, reviewed_at=utc_now(),
+        ))
+        user.is_verified = True
+        verification_status = "approved"
+    else:
+        # The company was entered by hand, so an administrator must review the work email.
+        db.add(Verification(
+            user_id=user.id, method="workplace_email", status="pending",
+            evidence=challenge.email, work_email=challenge.email,
+        ))
+        verification_status = "pending"
     db.commit()
-    return {"status": "approved", "work_email": challenge.email, "user": user_payload(user)}
+    return {"status": verification_status, "work_email": challenge.email, "user": user_payload(user)}
 
 
 def admin_verification_payload(row: Verification, db: Session) -> dict:
@@ -1032,6 +1083,12 @@ def license_decision(
         raise HTTPException(status_code=409, detail="Driving licence is no longer pending review")
     vehicle.license_status = "approved" if approved else "rejected"
     vehicle.license_reviewed_at = utc_now()
+    notify(
+        db, vehicle.owner_id, "licence",
+        "Driving licence approved" if approved else "Driving licence needs attention",
+        "Your driving licence is approved. You can publish rides now." if approved
+        else "Your driving licence was rejected. Open Profile and upload a clear document to try again.",
+    )
     db.commit()
     return {"vehicle_id": vehicle.id, "status": vehicle.license_status}
 
@@ -1048,6 +1105,12 @@ def verification_decision(verification_id: int, approved: bool, user: User = Dep
     row.reviewed_at = utc_now()
     account = db.get(User, row.user_id)
     account.is_verified = approved
+    notify(
+        db, row.user_id, "verification",
+        "Workplace verified" if approved else "Workplace verification rejected",
+        "Your workplace is verified. You can book and offer rides now." if approved
+        else "Your workplace verification was rejected. Check your company and work email in Profile.",
+    )
     db.commit()
     return {"id": row.id, "status": row.status}
 
@@ -1093,6 +1156,7 @@ def create_ride(data: RideRequest, user: User = Depends(current_user), db: Sessi
         driver_id=user.id, origin=data.origin, destination=data.destination,
         departure_time=departure_time, total_seats=data.seats,
         available_seats=data.seats, pickup_location=data.pickup_location,
+        price_type=data.price_type, price_per_seat=data.price_per_seat,
         recurrence_rule_id=rule.id if rule else None,
     )
     db.add(ride)
@@ -1109,10 +1173,16 @@ def create_ride(data: RideRequest, user: User = Depends(current_user), db: Sessi
                     driver_id=user.id, origin=data.origin, destination=data.destination,
                     departure_time=current, total_seats=data.seats, available_seats=data.seats,
                     pickup_location=data.pickup_location, recurrence_rule_id=rule.id,
+                    price_type=data.price_type, price_per_seat=data.price_per_seat,
                 )
                 db.add(occurrence)
                 rides_created.append(occurrence)
             current += timedelta(days=1)
+    schedule_note = f" · {len(rides_created)} rides in this schedule" if len(rides_created) > 1 else ""
+    notify(
+        db, user.id, "ride", "Ride published",
+        f"{data.origin} → {data.destination} · {departure_time.strftime('%d %b, %I:%M %p')}{schedule_note}",
+    )
     db.commit()
     for item in rides_created:
         db.refresh(item)
@@ -1199,6 +1269,18 @@ def request_booking(ride_id: int, user: User = Depends(current_user), db: Sessio
     booking = Booking(ride_id=ride_id, passenger_id=user.id, status="requested")
     try:
         db.add(booking)
+        db.flush()
+        driver = db.get(User, ride.driver_id)
+        notify(
+            db, user.id, "booking", "Booking request sent",
+            f"Your request for {ride.origin} → {ride.destination} is with {driver.name if driver else 'the driver'}. "
+            "We will notify you when the driver responds.", booking.id,
+        )
+        notify(
+            db, ride.driver_id, "request", "New ride request",
+            f"{user.name} requested a seat on {ride.origin} → {ride.destination} · "
+            f"{ride.departure_time.strftime('%d %b, %I:%M %p')}. Review it in My rides.", booking.id,
+        )
         db.commit()
     except IntegrityError as error:
         db.rollback()
@@ -1254,6 +1336,20 @@ def booking_decision(booking_id: int, accepted: bool, user: User = Depends(curre
             db.rollback()
             raise HTTPException(status_code=409, detail="Booking is no longer pending")
         booking_status = "rejected"
+    driver = db.get(User, ride.driver_id)
+    if accepted:
+        pickup = ride.pickup_location or "Agree on a pickup point in chat"
+        notify(
+            db, booking.passenger_id, "accepted", "Ride accepted",
+            f"{driver.name if driver else 'Your driver'} accepted your request for {ride.origin} → {ride.destination}. "
+            f"Pickup: {pickup}. Phone numbers are now shared.", booking.id,
+        )
+    else:
+        notify(
+            db, booking.passenger_id, "rejected", "Booking declined",
+            f"Your request for {ride.origin} → {ride.destination} was not accepted. Search for another ride.",
+            booking.id,
+        )
     db.commit()
     return {"id": booking.id, "status": booking_status}
 
@@ -1286,6 +1382,11 @@ def cancel_booking(booking_id: int, user: User = Depends(current_user), db: Sess
             .where(Ride.id == ride.id, Ride.available_seats < Ride.total_seats)
             .values(available_seats=Ride.available_seats + 1)
         )
+    other_id = ride.driver_id if user.id == booking.passenger_id else booking.passenger_id
+    notify(
+        db, other_id, "cancelled", "Booking cancelled",
+        f"{user.name} cancelled the booking for {ride.origin} → {ride.destination}.", booking.id,
+    )
     db.commit()
     return {"id": booking.id, "status": "cancelled"}
 
@@ -1299,14 +1400,128 @@ def cancel_ride(ride_id: int, user: User = Depends(current_user), db: Session = 
         raise HTTPException(status_code=403, detail="Only the assigned driver can cancel this ride")
     if ride.status != "scheduled":
         raise HTTPException(status_code=409, detail="Ride cannot be cancelled")
+    active_bookings = db.scalars(
+        select(Booking).where(Booking.ride_id == ride.id, Booking.status.in_(["requested", "accepted"]))
+    ).all()
     ride.status = "cancelled"
     db.execute(
         update(Booking)
         .where(Booking.ride_id == ride.id, Booking.status.in_(["requested", "accepted"]))
         .values(status="cancelled")
     )
+    for item in active_bookings:
+        notify(
+            db, item.passenger_id, "cancelled", "Ride cancelled",
+            f"{user.name} cancelled the ride {ride.origin} → {ride.destination} on "
+            f"{ride.departure_time.strftime('%d %b, %I:%M %p')}.", item.id,
+        )
     db.commit()
     return {"id": ride.id, "status": ride.status}
+
+
+def chat_context(booking: Booking, user: User, db: Session) -> Ride:
+    ride = db.get(Ride, booking.ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if user.id not in (booking.passenger_id, ride.driver_id):
+        raise HTTPException(status_code=403, detail="Only the driver and passenger can use this chat")
+    return ride
+
+
+def message_payload(message: ChatMessage, viewer_id: int) -> dict:
+    return {
+        "id": message.id,
+        "sender_id": message.sender_id,
+        "body": message.body,
+        "created_at": message.created_at.replace(tzinfo=timezone.utc).isoformat(),
+        "mine": message.sender_id == viewer_id,
+    }
+
+
+@app.get("/api/bookings/{booking_id}/messages")
+def booking_messages(booking_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    booking = db.get(Booking, booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    ride = chat_context(booking, user, db)
+    other_id = ride.driver_id if booking.passenger_id == user.id else booking.passenger_id
+    other = db.get(User, other_id)
+    messages = db.scalars(
+        select(ChatMessage).where(ChatMessage.booking_id == booking.id).order_by(ChatMessage.id)
+    ).all()
+    return {
+        "booking_id": booking.id,
+        "status": booking.status,
+        "other_name": other.name if other else "CommuteCircle user",
+        "other_phone": other.phone if other and booking.status == "accepted" else None,
+        "ride": {
+            "origin": ride.origin,
+            "destination": ride.destination,
+            "departure_time": ride.departure_time.replace(tzinfo=INDIA_TZ).isoformat(),
+            "price_type": ride.price_type or "free",
+            "price_per_seat": ride.price_per_seat,
+        },
+        "messages": [message_payload(message, user.id) for message in messages],
+    }
+
+
+@app.post("/api/bookings/{booking_id}/messages")
+def send_booking_message(
+    booking_id: int,
+    data: ChatMessageRequest,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    booking = db.get(Booking, booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    ride = chat_context(booking, user, db)
+    if booking.status not in ("requested", "accepted"):
+        raise HTTPException(status_code=409, detail="This chat is closed because the booking was cancelled or rejected")
+    message = ChatMessage(booking_id=booking.id, sender_id=user.id, body=data.body)
+    db.add(message)
+    db.flush()
+    other_id = ride.driver_id if booking.passenger_id == user.id else booking.passenger_id
+    notify(db, other_id, "message", f"New message from {user.name}", data.body[:160], booking.id)
+    db.commit()
+    db.refresh(message)
+    return message_payload(message, user.id)
+
+
+@app.get("/api/notifications")
+def notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(Notification).where(Notification.user_id == user.id).order_by(Notification.id.desc()).limit(30)
+    ).all()
+    unread = db.scalar(
+        select(func.count()).select_from(Notification).where(
+            Notification.user_id == user.id, Notification.is_read.is_(False)
+        )
+    ) or 0
+    return {"unread_count": unread, "items": [notification_payload(row) for row in rows]}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def read_notification(notification_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    row = db.scalar(select(Notification).where(
+        Notification.id == notification_id, Notification.user_id == user.id
+    ))
+    if not row:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    row.is_read = True
+    db.commit()
+    return {"id": row.id, "is_read": True}
+
+
+@app.post("/api/notifications/read-all")
+def read_all_notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    db.execute(
+        update(Notification)
+        .where(Notification.user_id == user.id, Notification.is_read.is_(False))
+        .values(is_read=True)
+    )
+    db.commit()
+    return {"status": "read"}
 
 
 @app.get("/api/dashboard")
@@ -1339,12 +1554,14 @@ def dashboard(user: User = Depends(current_user), db: Session = Depends(get_db))
         "bookings": [{
             "id": item.id,
             "status": item.status,
+            "driver_phone": item.ride.driver.phone if item.status == "accepted" and item.ride.driver else None,
             "ride": ride_payload(item.ride, db, user),
         } for item in passenger_bookings if item.ride is not None],
         "incoming_bookings": [{
             "id": item.id,
             "status": item.status,
             "passenger_name": item.passenger.name,
+            "passenger_phone": item.passenger.phone if item.status == "accepted" else None,
             "ride": ride_payload(item.ride, db, user),
         } for item in incoming if item.ride is not None],
     }

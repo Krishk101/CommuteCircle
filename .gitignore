@@ -29,3 +29,4 @@ backend/private_uploads/
 *.njsproj
 *.sln
 *.sw?
+/freebuff-sites-build/

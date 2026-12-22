@@ -26,6 +26,8 @@ type Ride = {
   available_seats: number;
   pickup_location: string;
   status: string;
+  price_type?: string | null;
+  price_per_seat?: number | null;
 };
 type Vehicle = {
   make?: string | null;
@@ -171,6 +173,8 @@ const formatDeparture = (value: string) => {
   if (Number.isNaN(date.getTime())) return "Departure time to be confirmed";
   return date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
 };
+const priceLabel = (ride: { price_type?: string | null; price_per_seat?: number | null }) =>
+  ride.price_type === "paid" && ride.price_per_seat ? `₹${ride.price_per_seat} per person` : "Free ride";
 const badgeTone = (status: string) => {
   if (["approved", "accepted", "scheduled"].includes(status)) return "badge badge-green";
   if (["pending", "requested"].includes(status)) return "badge badge-amber";
@@ -195,7 +199,7 @@ const popularRoutes: SearchPreset[] = [
   { origin: "Faridabad Sector 15", destination: "Saket" },
 ];
 
-type IconName = "car" | "scooter" | "shield" | "route" | "arrow" | "pin" | "menu" | "close" | "check" | "clock" | "users" | "refresh" | "mail" | "arrowLeft" | "camera" | "building" | "chart" | "alert";
+type IconName = "car" | "scooter" | "shield" | "route" | "arrow" | "pin" | "menu" | "close" | "check" | "clock" | "users" | "refresh" | "mail" | "arrowLeft" | "camera" | "building" | "chart" | "alert" | "bell" | "phone" | "send" | "logout" | "chevron" | "message";
 
 function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: string }) {
   const paths: Record<IconName, ReactNode> = {
@@ -217,6 +221,12 @@ function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: str
     building: <><path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16" /><path d="M16 9h2a2 2 0 0 1 2 2v10M8 7h4M8 11h4M8 15h4M2 21h20" /></>,
     chart: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>,
     alert: <><path d="M12 3 2 20h20L12 3Z" /><path d="M12 9v5M12 17h.01" /></>,
+    bell: <><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z" /><path d="M10 20a2 2 0 0 0 4 0" /></>,
+    phone: <><path d="M5 4h4l2 5-2.5 1.5a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2.2 2A16 16 0 0 1 3 6.2 2 2 0 0 1 5 4Z" /></>,
+    send: <><path d="M22 2 11 13" /><path d="M22 2 15 22l-4-9-9-4 20-7Z" /></>,
+    logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5M21 12H9" /></>,
+    chevron: <><path d="m6 9 6 6 6-6" /></>,
+    message: <><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H7l-4 3V11.5a8.5 8.5 0 0 1 8.5-8.5h1A8.5 8.5 0 0 1 21 11.5Z" /><path d="M8 10.5h8M8 14.5h5" /></>,
   };
   return <svg aria-hidden="true" focusable="false" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
@@ -274,6 +284,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: NoticeTone } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const pendingPage = useRef<Page | null>(null);
   const setMessage = useCallback((text: string, tone: NoticeTone = "success") => {
     setNotice({ text, tone });
@@ -288,7 +299,7 @@ function App() {
   const validSignupPassword = passwordRequirements.every((requirement) => requirement.met);
   const validSignupEmail = !signupEmail || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(signupEmail);
   const signupReady = signupName.trim().length >= 2 && validSignupPhone && validSignupPassword
-    && validSignupEmail && verifiedSignupPhone === signupPhone && !!signupCompany;
+    && validSignupEmail && verifiedSignupPhone === signupPhone && signupCompany.trim().length >= 2;
 
   useEffect(() => {
     api("/auth/session").then((session) => {
@@ -461,7 +472,7 @@ function App() {
           email: signupEmail.trim() || null,
           phone: signupPhone,
           password: authPassword,
-          company: signupCompany,
+          company: signupCompany.trim(),
         }),
       });
       finishAuth(body.user, signupWantsDriver ? "profile" : undefined);
@@ -484,11 +495,13 @@ function App() {
     setPage("home");
     setSearchPreset(null);
     setMobileMenuOpen(false);
+    setUserMenuOpen(false);
     setNotice(logoutError ? { text: logoutError, tone: "error" } : null);
   }
 
   function navigate(next: Page, preset?: SearchPreset) {
     setMobileMenuOpen(false);
+    setUserMenuOpen(false);
     if (!user && ["offer", "dashboard", "profile", "admin"].includes(next)) {
       pendingPage.current = next;
       openAuth("login");
@@ -503,41 +516,83 @@ function App() {
   function goHome() {
     setNotice(null);
     setMobileMenuOpen(false);
+    setUserMenuOpen(false);
     setPage("home");
     window.scrollTo({ top: 0 });
   }
 
   return (
     <div className="flex min-h-screen flex-col bg-[#f7f8f4] text-[#172b23]">
-      <header className="site-header sticky top-0 z-30 border-b border-[#e1e9e3] bg-white/95 backdrop-blur-xl">
-        <nav aria-label="Main navigation" className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:py-4">
-          <button onClick={goHome} className="brand-type flex items-center gap-3 text-lg font-extrabold tracking-tight" aria-label="CommuteCircle home">
-            <span className="grid h-10 w-10 place-items-center rounded-2xl bg-[#e8f4eb] text-[#126b4b] shadow-sm"><Icon name="route" className="h-6 w-6" /></span>
-            <span>Commute<span className="text-[#16845c]">Circle</span><span className="ml-2 hidden text-[10px] font-bold uppercase tracking-[0.16em] text-[#73867b] sm:inline">Delhi NCR</span></span>
+      <header className="site-header sticky top-0 z-40">
+        <nav aria-label="Main navigation" className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-2.5 sm:px-6">
+          <button onClick={goHome} className="brand-type flex shrink-0 items-center gap-2.5 text-left text-[17px] font-extrabold tracking-tight text-white" aria-label="CommuteCircle home">
+            <span className="brand-mark grid h-9 w-9 place-items-center rounded-xl"><Icon name="route" className="h-5 w-5" /></span>
+            <span className="flex flex-col leading-none">
+              <span>Commute<span className="text-[#8fe2ae]">Circle</span></span>
+              <span className="mt-1 hidden text-[9px] font-bold uppercase tracking-[0.2em] text-[#8fa79a] sm:block">Delhi NCR</span>
+            </span>
           </button>
-          <button type="button" aria-label={mobileMenuOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="grid h-10 w-10 place-items-center rounded-xl border border-[#dce6df] text-[#31443a] transition hover:bg-[#f1f6f2] md:hidden">
-            <Icon name={mobileMenuOpen ? "close" : "menu"} />
-          </button>
-          <div className={`${mobileMenuOpen ? "flex" : "hidden"} w-full flex-col items-stretch gap-1 border-t border-[#edf1ee] pt-3 text-sm font-semibold text-[#55675d] md:flex md:w-auto md:flex-row md:items-center md:gap-1 md:border-0 md:pt-0`}>
-            <button onClick={goHome} aria-current={page === "home" ? "page" : undefined} className={`nav-link ${page === "home" ? "nav-link-active" : ""}`}>Home</button>
-            <button onClick={() => navigate("find")} aria-current={page === "find" ? "page" : undefined} className={`nav-link ${page === "find" ? "nav-link-active" : ""}`}><Icon name="route" className="h-4 w-4" />Find a ride</button>
-            <button onClick={() => navigate("offer")} aria-current={page === "offer" ? "page" : undefined} className={`nav-link ${page === "offer" ? "nav-link-active" : ""}`}><Icon name="car" className="h-4 w-4" />Offer a ride</button>
+          <div className="mx-auto hidden items-center gap-0.5 rounded-full border border-white/10 bg-white/[0.04] p-1 lg:flex">
+            <button onClick={goHome} aria-current={page === "home" ? "page" : undefined} className={`topnav-link ${page === "home" ? "topnav-link-active" : ""}`}>Home</button>
+            <button onClick={() => navigate("find")} aria-current={page === "find" ? "page" : undefined} className={`topnav-link ${page === "find" ? "topnav-link-active" : ""}`}><Icon name="route" className="h-4 w-4" />Find a ride</button>
+            <button onClick={() => navigate("offer")} aria-current={page === "offer" ? "page" : undefined} className={`topnav-link ${page === "offer" ? "topnav-link-active" : ""}`}><Icon name="car" className="h-4 w-4" />Offer a ride</button>
             {user && <>
-              <button onClick={() => navigate("dashboard")} aria-current={page === "dashboard" ? "page" : undefined} className={`nav-link ${page === "dashboard" ? "nav-link-active" : ""}`}>My rides</button>
-              <button onClick={() => navigate("profile")} aria-current={page === "profile" ? "page" : undefined} className={`nav-link ${page === "profile" ? "nav-link-active" : ""}`}>Profile</button>
-              {user.role === "admin" && <button onClick={() => navigate("admin")} aria-current={page === "admin" ? "page" : undefined} className={`nav-link ${page === "admin" ? "nav-link-active" : ""}`}>Admin</button>}
-              <span className="mt-1 flex items-center gap-2 border-t border-[#edf1ee] px-3 py-2 text-sm font-bold text-[#31443a] md:ml-2 md:mt-0 md:border-l md:border-t-0 md:pl-4">
-                {user.photo_url ? <img src={user.photo_url} alt={`${user.name} profile photo`} className="h-9 w-9 shrink-0 rounded-full border border-[#d6e5db] object-cover" /> : <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#e3f2e8] text-xs font-extrabold text-[#126b4b]">{user.name.trim().charAt(0).toUpperCase()}</span>}
-                <span className="max-w-36 truncate">{user.name}</span>
-              </span>
-              <button onClick={logout} className="mt-1 rounded-xl border border-[#dce6df] px-4 py-2 text-left text-[#31443a] transition hover:bg-[#f1f6f2] md:ml-1 md:mt-0 md:text-center">Log out</button>
+              <button onClick={() => navigate("dashboard")} aria-current={page === "dashboard" ? "page" : undefined} className={`topnav-link ${page === "dashboard" ? "topnav-link-active" : ""}`}><Icon name="message" className="h-4 w-4" />My rides</button>
+              <button onClick={() => navigate("profile")} aria-current={page === "profile" ? "page" : undefined} className={`topnav-link ${page === "profile" ? "topnav-link-active" : ""}`}><Icon name="users" className="h-4 w-4" />Profile</button>
+              {user.role === "admin" && <button onClick={() => navigate("admin")} aria-current={page === "admin" ? "page" : undefined} className={`topnav-link ${page === "admin" ? "topnav-link-active" : ""}`}>Admin</button>}
             </>}
-            {!user && <div className="mt-1 flex flex-col gap-2 sm:flex-row md:ml-2 md:mt-0">
-              <button onClick={() => { setMobileMenuOpen(false); openAuth("login"); }} className="btn btn-outline btn-sm">Sign in</button>
-              <button onClick={() => { setMobileMenuOpen(false); openAuth("register"); }} className="btn btn-primary btn-sm">Create account</button>
-            </div>}
+          </div>
+          <div className="ml-auto flex items-center gap-1.5 lg:ml-0">
+            {user && <NotificationBell navigate={navigate} />}
+            {user ? (
+              <div className="relative">
+                <button type="button" aria-haspopup="menu" aria-expanded={userMenuOpen} onClick={() => setUserMenuOpen((open) => !open)} className="header-account">
+                  {user.photo_url ? <img src={user.photo_url} alt="" className="h-8 w-8 shrink-0 rounded-full border border-white/20 object-cover" /> : <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#a4edbd] text-xs font-extrabold text-[#103b28]">{user.name.trim().charAt(0).toUpperCase()}</span>}
+                  <span className="hidden max-w-28 truncate text-sm font-bold md:block">{user.name}</span>
+                  <Icon name="chevron" className="h-4 w-4 opacity-70" />
+                </button>
+                {userMenuOpen && <>
+                  <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
+                  <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-64 rounded-2xl border border-[#e2e9e3] bg-white p-2 text-[#172b23] shadow-2xl">
+                    <div className="border-b border-[#edf1ee] px-3 pb-2.5 pt-1.5">
+                      <p className="truncate text-sm font-extrabold">{user.name}</p>
+                      <p className="truncate text-xs text-[#65766c]">{user.email || user.phone || "CommuteCircle member"}</p>
+                    </div>
+                    <button role="menuitem" onClick={() => navigate("dashboard")} className="usermenu-link mt-1"><Icon name="message" className="h-4 w-4" />My rides</button>
+                    <button role="menuitem" onClick={() => navigate("profile")} className="usermenu-link"><Icon name="users" className="h-4 w-4" />Profile</button>
+                    {user.role === "admin" && <button role="menuitem" onClick={() => navigate("admin")} className="usermenu-link"><Icon name="shield" className="h-4 w-4" />Admin</button>}
+                    <button role="menuitem" onClick={logout} className="usermenu-link mt-1 border-t border-[#edf1ee] pt-2.5 text-[#a3283a]"><Icon name="logout" className="h-4 w-4" />Log out</button>
+                  </div>
+                </>}
+              </div>
+            ) : (
+              <div className="hidden items-center gap-2 sm:flex">
+                <button onClick={() => openAuth("login")} className="btn btn-sm border border-white/20 text-white hover:bg-white/10">Sign in</button>
+                <button onClick={() => openAuth("register")} className="btn btn-sm bg-[#a4edbd] font-bold text-[#103b28] hover:bg-[#bcf4cd]">Create account</button>
+              </div>
+            )}
+            <button type="button" aria-label={mobileMenuOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="grid h-10 w-10 place-items-center rounded-xl border border-white/15 text-white transition hover:bg-white/10 lg:hidden">
+              <Icon name={mobileMenuOpen ? "close" : "menu"} />
+            </button>
           </div>
         </nav>
+        {mobileMenuOpen && <div className="border-t border-white/10 bg-[#0b1d16] px-4 pb-4 pt-2 lg:hidden">
+          <div className="mx-auto flex max-w-7xl flex-col gap-1 text-sm font-semibold text-[#d4e0d8]">
+            <button onClick={goHome} className="mobile-nav-link">Home</button>
+            <button onClick={() => navigate("find")} className="mobile-nav-link"><Icon name="route" className="h-4 w-4" />Find a ride</button>
+            <button onClick={() => navigate("offer")} className="mobile-nav-link"><Icon name="car" className="h-4 w-4" />Offer a ride</button>
+            {user && <>
+              <button onClick={() => navigate("dashboard")} className="mobile-nav-link"><Icon name="message" className="h-4 w-4" />My rides</button>
+              <button onClick={() => navigate("profile")} className="mobile-nav-link"><Icon name="users" className="h-4 w-4" />Profile</button>
+              {user.role === "admin" && <button onClick={() => navigate("admin")} className="mobile-nav-link"><Icon name="shield" className="h-4 w-4" />Admin</button>}
+              <button onClick={logout} className="mobile-nav-link text-[#ffb4bd]"><Icon name="logout" className="h-4 w-4" />Log out</button>
+            </>}
+            {!user && <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+              <button onClick={() => { setMobileMenuOpen(false); openAuth("login"); }} className="btn btn-sm border border-white/20 text-white">Sign in</button>
+              <button onClick={() => { setMobileMenuOpen(false); openAuth("register"); }} className="btn btn-sm bg-[#a4edbd] font-bold text-[#103b28]">Create account</button>
+            </div>}
+          </div>
+        </div>}
       </header>
 
       {notice && <div className="mx-auto mt-4 w-full max-w-7xl px-4 sm:px-6">
@@ -627,11 +682,9 @@ function App() {
                 </>}
               </>}
               <label className="mt-4 block text-sm font-semibold">Company
-                <select name="company" required value={signupCompany} onChange={(event) => setSignupCompany(event.target.value)} className="input mt-2">
-                  <option value="">Select your company</option>
-                  {companies.map((company) => <option key={company.name} value={company.name}>{company.name}</option>)}
-                </select>
-                <span className="mt-1 block text-xs font-normal text-slate-500">Used for workplace verification. Drivers must verify their work email.</span>
+                <input name="company" required minLength={2} maxLength={160} list="signup-companies" autoComplete="organization" value={signupCompany} onChange={(event) => setSignupCompany(event.target.value)} placeholder="Select your company or type its name" className="input mt-2" />
+                <datalist id="signup-companies">{companies.map((company) => <option key={company.name} value={company.name} />)}</datalist>
+                <span className="mt-1 block text-xs font-normal text-slate-500">Choose from the list or type your company name. Drivers must verify their work email.</span>
               </label>
               <label className="mt-4 block text-sm font-semibold">Email address <span className="font-normal text-slate-500">(optional)</span>
                 <input name="email" type="email" autoComplete="email" value={signupEmail} onChange={(event) => setSignupEmail(event.target.value)} className="input mt-2" />
@@ -687,7 +740,7 @@ function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => v
           </div>
           <div className="mx-auto w-full max-w-[600px] md:ml-auto">
             <figure className="hero-photo relative overflow-hidden rounded-[2rem] shadow-2xl shadow-black/30">
-              <img src="/images/commute-hero.jpg" alt="Driver heading to work through the city at dusk" fetchPriority="high" className="h-[260px] w-full object-cover sm:h-[340px] lg:h-[380px]" />
+              <img src="/images/commute-hero.jpg" alt="Driver heading to work at dusk" fetchPriority="high" className="h-[260px] w-full object-cover sm:h-[340px] lg:h-[380px]" />
               <div className="absolute inset-0 bg-gradient-to-t from-[#08170f]/90 via-[#08170f]/25 to-transparent" />
               <figcaption className="absolute inset-x-0 bottom-0 p-6 sm:p-8">
                 <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/30 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur"><Icon name="pin" className="h-4 w-4 text-[#a6e5bb]" /> Across Delhi NCR</span>
@@ -696,20 +749,20 @@ function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => v
               </figcaption>
             </figure>
             <div className="ride-photo-card mt-4 grid gap-3 sm:grid-cols-2">
-              <div className="flex items-center gap-3 rounded-2xl border border-[#dfe8e2] bg-white p-3 text-[#172b23] shadow-lg shadow-black/10">
-                <img src="/images/commute-car.jpg" alt="Driver at the wheel of a car" loading="lazy" className="h-16 w-20 shrink-0 rounded-xl object-cover" />
+              <div className="ride-photo-tile flex items-center gap-3 rounded-2xl p-3">
+                <img src="/images/commute-car.jpg" alt="Black sedan driving on a highway at dusk" loading="lazy" className="h-16 w-20 shrink-0 rounded-xl border border-white/10 object-cover" />
                 <div className="min-w-0">
-                  <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#16845c]"><Icon name="car" className="h-4 w-4" /> Four-wheeler</p>
-                  <p className="mt-1 text-sm font-bold leading-snug">Carpool to work</p>
-                  <p className="mt-0.5 text-xs text-[#687a70]">4, 6, or 7 seats</p>
+                  <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#8fe2ae]"><Icon name="car" className="h-4 w-4" /> Four-wheeler</p>
+                  <p className="mt-1 text-sm font-bold leading-snug text-white">Carpool to work</p>
+                  <p className="mt-0.5 text-xs text-[#b9cdc0]">4, 6, or 7 seats</p>
                 </div>
               </div>
-              <div className="flex items-center gap-3 rounded-2xl border border-[#dfe8e2] bg-white p-3 text-[#172b23] shadow-lg shadow-black/10">
-                <img src="/images/commute-two-wheeler.jpg" alt="Scooter on a Delhi road" loading="lazy" className="h-16 w-20 shrink-0 rounded-xl object-cover" />
+              <div className="ride-photo-tile flex items-center gap-3 rounded-2xl p-3">
+                <img src="/images/commute-bike.jpg" alt="Motorcycle parked against a tiled wall" loading="lazy" className="h-16 w-20 shrink-0 rounded-xl border border-white/10 object-cover" />
                 <div className="min-w-0">
-                  <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#16845c]"><Icon name="scooter" className="h-4 w-4" /> Two-wheeler</p>
-                  <p className="mt-1 text-sm font-bold leading-snug">A lighter ride</p>
-                  <p className="mt-0.5 text-xs text-[#687a70]">Quick and easy</p>
+                  <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#8fe2ae]"><Icon name="scooter" className="h-4 w-4" /> Two-wheeler</p>
+                  <p className="mt-1 text-sm font-bold leading-snug text-white">A lighter ride</p>
+                  <p className="mt-0.5 text-xs text-[#b9cdc0]">Quick and easy</p>
                 </div>
               </div>
             </div>
@@ -737,7 +790,7 @@ function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => v
             {[
               { step: "1", title: "Create your account", text: "Sign up with your mobile number and verify it with a one-time code." },
               { step: "2", title: "Find or offer a ride", text: "Search by route and time, or register your vehicle to offer spare seats." },
-              { step: "3", title: "Confirm and go", text: "Accept the booking, share pickup details, and travel together." },
+              { step: "3", title: "Confirm and go", text: "Accept the booking, agree on pickup and fare in chat, and travel together." },
             ].map(({ step, title, text }) =>
               <li key={step} className="relative rounded-2xl border border-[#e2e9e3] bg-[#fbfcfa] p-6">
                 <span className="grid h-10 w-10 place-items-center rounded-xl bg-[#153f2f] text-sm font-extrabold text-[#a4edbd]">{step}</span>
@@ -771,7 +824,7 @@ function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => v
             <button onClick={() => navigate("find")} className="btn btn-primary mt-6">Explore local rides <Icon name="arrow" className="h-4 w-4" /></button>
           </div>
           <figure className="relative overflow-hidden rounded-[2rem] shadow-xl shadow-black/10">
-            <img src="/images/commute-city.jpg" alt="Commuters on scooters and buses on an Indian city street" loading="lazy" className="h-[300px] w-full object-cover sm:h-[360px]" />
+            <img src="/images/commute-city.jpg" alt="Auto-rickshaws on a wide Delhi road near Rashtrapati Bhavan" loading="lazy" className="h-[300px] w-full object-cover sm:h-[360px]" />
             <figcaption className="absolute inset-x-4 bottom-4 rounded-2xl bg-white/95 px-4 py-3 text-xs font-semibold text-[#31443a] shadow-lg backdrop-blur sm:inset-x-6 sm:bottom-6">
               Everyday routes across Delhi, Noida, Gurugram, Faridabad and Ghaziabad.
             </figcaption>
@@ -783,11 +836,11 @@ function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => v
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><p className="eyebrow">Choose your ride</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight">Two ways to share the road.</h2></div><p className="max-w-md text-sm leading-6 text-[#65766d]">Driver onboarding includes vehicle details and a private licence review. Passenger capacity depends on the selected vehicle.</p></div>
         <div className="mt-8 grid gap-5 md:grid-cols-2">
           <article className="ride-type-card group overflow-hidden rounded-3xl border border-[#e2e9e3] bg-white">
-            <img src="/images/commute-car.jpg" alt="Driver at the wheel of a car on a city commute" loading="lazy" className="h-52 w-full object-cover transition duration-500 group-hover:scale-[1.02] sm:h-64" />
+            <img src="/images/commute-car.jpg" alt="Black sedan driving on a highway at dusk" loading="lazy" className="h-52 w-full object-cover transition duration-500 group-hover:scale-[1.02] sm:h-64" />
             <div className="flex items-start gap-4 p-5 sm:p-6"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[#e8f4eb] text-[#16845c]"><Icon name="car" className="h-6 w-6" /></span><div><h3 className="text-lg font-extrabold">Four-wheelers</h3><p className="mt-1 text-sm leading-6 text-[#65766d]">Choose an approved vehicle with 4, 6, or 7 passenger seats.</p></div></div>
           </article>
           <article className="ride-type-card group overflow-hidden rounded-3xl border border-[#e2e9e3] bg-white">
-            <img src="/images/commute-two-wheeler.jpg" alt="Scooter parked on a road in Delhi" loading="lazy" className="h-52 w-full object-cover transition duration-500 group-hover:scale-[1.02] sm:h-64" />
+            <img src="/images/commute-two-wheeler.jpg" alt="Motorcyclist riding on a highway at sunset" loading="lazy" className="h-52 w-full object-cover object-center transition duration-500 group-hover:scale-[1.02] sm:h-64" />
             <div className="flex items-start gap-4 p-5 sm:p-6"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[#e8f4eb] text-[#16845c]"><Icon name="scooter" className="h-6 w-6" /></span><div><h3 className="text-lg font-extrabold">Two-wheelers</h3><p className="mt-1 text-sm leading-6 text-[#65766d]">Share a two-wheeler ride with the approved two-seat capacity.</p></div></div>
           </article>
         </div>
@@ -904,7 +957,8 @@ function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
   licenseNumberSet?: boolean;
 }) {
   const makes = Object.keys(vehicleBrands[value.vehicle_type] ?? {});
-  const models = value.make ? vehicleBrands[value.vehicle_type]?.[value.make] ?? [] : [];
+  const listedBrand = makes.find((brand) => brand.toLowerCase() === value.make.trim().toLowerCase());
+  const models = listedBrand ? vehicleBrands[value.vehicle_type]?.[listedBrand] ?? [] : [];
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <label className="block text-sm font-semibold">Vehicle type
@@ -920,12 +974,20 @@ function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
         </span>
       </label>
       <label className="block text-sm font-semibold">Brand / company
-        <select name="make" required value={value.make} onChange={(event) => onChange({ make: event.target.value, model: "" })} className="input mt-2">
-          <option value="">Select brand</option>
-          {makes.map((make) => <option key={make} value={make}>{make}</option>)}
-        </select>
+        <input
+          name="make"
+          list={`${idPrefix}-makes`}
+          required
+          minLength={2}
+          maxLength={80}
+          value={value.make}
+          onChange={(event) => onChange({ make: event.target.value })}
+          placeholder="Select a brand or type it"
+          className="input mt-2"
+        />
+        <datalist id={`${idPrefix}-makes`}>{makes.map((make) => <option key={make} value={make} />)}</datalist>
         <span className="mt-1 block text-xs font-normal text-slate-500">
-          {value.vehicle_type === "two_wheeler" ? "Bike or scooter company" : "Car company"}
+          {value.vehicle_type === "two_wheeler" ? "Choose a bike or scooter company, or type another one." : "Choose a car company, or type another one."}
         </span>
       </label>
       <label className="block text-sm font-semibold">Model
@@ -935,14 +997,13 @@ function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
           required
           maxLength={120}
           value={value.model}
-          disabled={!value.make}
           onChange={(event) => onChange({ model: event.target.value })}
-          placeholder={value.make ? `Select or type ${value.make} model` : "Choose a brand first"}
+          placeholder={value.make.trim() ? `Select or type a ${listedBrand ?? value.make.trim()} model` : "Type the brand first"}
           className="input mt-2"
         />
         <datalist id={`${idPrefix}-models`}>{models.map((model) => <option key={model} value={model} />)}</datalist>
         <span className="mt-1 block text-xs font-normal text-slate-500">
-          {value.make ? `${models.length} ${value.make} models listed. You can also type another model.` : "Select a brand to see its model list."}
+          {models.length ? `${models.length} ${listedBrand} models listed. You can also type another model.` : "Type the model name. Suggestions show for listed brands."}
         </span>
       </label>
       <label className="block text-sm font-semibold">Colour <span className="font-normal text-slate-500">(optional)</span>
@@ -1078,6 +1139,7 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
             <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="users" className="h-4 w-4 text-[#16845c]" />{ride.available_seats} {ride.available_seats === 1 ? "seat" : "seats"} left</span>
           </div>
           <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
+          <p className="mt-2 text-sm font-bold text-[#126b4b]">{priceLabel(ride)}</p>
           <button disabled={requestedRideIds.includes(ride.id)} onClick={() => book(ride.id)} className={`btn mt-5 w-full sm:w-auto sm:self-start ${requestedRideIds.includes(ride.id) ? "btn-soft" : "btn-primary"}`}>
             {requestedRideIds.includes(ride.id) ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
           </button>
@@ -1100,6 +1162,8 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
   const [destination, setDestination] = useState("");
   const [pickupLocation, setPickupLocation] = useState("");
   const [seats, setSeats] = useState(3);
+  const [priceType, setPriceType] = useState<"free" | "paid">("free");
+  const [pricePerSeat, setPricePerSeat] = useState("");
   const [recurrenceEnabled, setRecurrenceEnabled] = useState(false);
   const [recurrenceDays, setRecurrenceDays] = useState<string[]>(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
   const [recurrenceEnd, setRecurrenceEnd] = useState("");
@@ -1191,6 +1255,11 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       setMessage("Choose an end date for your recurring ride.", "error");
       return;
     }
+    const price = Number(pricePerSeat);
+    if (priceType === "paid" && (!Number.isInteger(price) || price < 1 || price > 5000)) {
+      setMessage("Enter a price per person between ₹1 and ₹5000, or choose a free ride.", "error");
+      return;
+    }
     setPublishing(true);
     try {
       const created = await api("/rides", {
@@ -1203,6 +1272,8 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
           pickup_location: pickupLocation || null,
           recurrence_days: recurrenceEnabled ? recurrenceDays : [],
           recurrence_end: recurrenceEnabled ? recurrenceEnd : null,
+          price_type: priceType,
+          price_per_seat: priceType === "paid" ? price : null,
         }),
       });
       setMessage(Array.isArray(created) && created.length > 1 ? `${created.length} rides published for your recurring schedule.` : "Ride offer published.");
@@ -1210,6 +1281,8 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       setOrigin("");
       setDestination("");
       setPickupLocation("");
+      setPriceType("free");
+      setPricePerSeat("");
       setRecurrenceEnabled(false);
       setRecurrenceDays(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
       setRecurrenceEnd("");
@@ -1313,6 +1386,17 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
             <label className="text-sm font-semibold">Departure<input name="departure_time" type="datetime-local" min={localDateTimeMin()} required className="input mt-2" /></label>
             <label className="text-sm font-semibold">Available seats<input name="seats" type="number" min={1} max={vehicle?.capacity || 7} value={seats} onChange={(event) => setSeats(Number(event.target.value))} required className="input mt-2" /></label>
           </div>
+          <fieldset className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+            <legend className="px-1 text-sm font-semibold">Ride fare per person</legend>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" aria-pressed={priceType === "free"} onClick={() => setPriceType("free")} className="weekday-chip">Free ride</button>
+              <button type="button" aria-pressed={priceType === "paid"} onClick={() => setPriceType("paid")} className="weekday-chip">Paid ride</button>
+            </div>
+            {priceType === "paid" && <label className="mt-3 block max-w-xs text-sm font-semibold">Amount per person (₹)
+              <input name="price_per_seat" type="number" inputMode="numeric" min={1} max={5000} step={1} required value={pricePerSeat} onChange={(event) => setPricePerSeat(event.target.value.replace(/[^0-9]/g, "").slice(0, 4))} placeholder="e.g. 50" className="input mt-2 bg-white" />
+            </label>}
+            <p className="mt-2 text-xs text-slate-500">{priceType === "paid" ? "Commuters pay you directly. Use the ride chat to agree on the final amount." : "You will not ask commuters for money. Use the ride chat to agree on pickup and drop points."}</p>
+          </fieldset>
           <LocationInput name="pickup_location" label="Pickup location (optional)" value={pickupLocation} onChange={setPickupLocation} placeholder="e.g. Near Botanical Garden Metro" />
           <div className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
             <label className="flex items-center gap-3 text-sm font-semibold">
@@ -1341,14 +1425,216 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
 
 type DashboardData = {
   offered_rides: Ride[];
-  bookings: { id: number; status: string; ride: Ride }[];
-  incoming_bookings: { id: number; status: string; passenger_name: string; ride: Ride }[];
+  bookings: { id: number; status: string; driver_phone?: string | null; ride: Ride }[];
+  incoming_bookings: { id: number; status: string; passenger_name: string; passenger_phone?: string | null; ride: Ride }[];
 };
+type ChatMessage = { id: number; sender_id: number; body: string; created_at: string; mine: boolean };
+type ChatThread = {
+  booking_id: number;
+  status: string;
+  other_name: string;
+  other_phone?: string | null;
+  ride: { origin: string; destination: string; departure_time: string; price_type?: string | null; price_per_seat?: number | null };
+  messages: ChatMessage[];
+};
+type NotificationItem = { id: number; kind: string; title: string; body: string; booking_id: number | null; is_read: boolean; created_at: string };
+
+function timeAgo(value: string) {
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  if (seconds < 60) return "Just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(value).toLocaleDateString("en-IN", { dateStyle: "medium" });
+}
+
+function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<{ unread_count: number; items: NotificationItem[] }>({ unread_count: 0, items: [] });
+  const load = useCallback(async () => {
+    try {
+      setData(await api("/notifications"));
+    } catch {
+      // Keep the last list when a refresh fails.
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api("/notifications")
+      .then((result) => { if (active) setData(result); })
+      .catch(() => {
+        // Keep the empty list when the first refresh fails.
+      });
+    const timer = window.setInterval(() => { void load(); }, 12000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [load]);
+
+  async function markAll() {
+    try {
+      await api("/notifications/read-all", { method: "POST" });
+      await load();
+    } catch {
+      // The next refresh will show the current state.
+    }
+  }
+
+  async function openItem(item: NotificationItem) {
+    if (!item.is_read) {
+      try { await api(`/notifications/${item.id}/read`, { method: "POST" }); } catch { /* Keep going to My rides. */ }
+    }
+    setOpen(false);
+    navigate("dashboard");
+    await load();
+  }
+
+  const unread = data.unread_count;
+  return (
+    <div className="relative">
+      <button type="button" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"} aria-expanded={open} onClick={() => { setOpen((value) => !value); void load(); }} className="header-icon relative">
+        <Icon name="bell" className="h-5 w-5" />
+        {unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-5 min-w-5 place-items-center rounded-full bg-[#f6b94a] px-1 text-[10px] font-extrabold text-[#2a1a00]">{unread > 9 ? "9+" : unread}</span>}
+      </button>
+      {open && <>
+        <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+        <div className="absolute right-0 top-full z-50 mt-2 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-[#e2e9e3] bg-white text-[#172b23] shadow-2xl">
+          <div className="flex items-center justify-between gap-2 border-b border-[#edf1ee] px-4 py-3">
+            <p className="text-sm font-extrabold">Notifications</p>
+            {unread > 0 && <button type="button" onClick={() => void markAll()} className="text-xs font-bold text-[#16845c] hover:underline">Mark all as read</button>}
+          </div>
+          <div className="max-h-96 overflow-y-auto">
+            {data.items.map((item) => <button key={item.id} type="button" onClick={() => void openItem(item)} className={`flex w-full items-start gap-3 border-b border-[#f0f4f1] px-4 py-3 text-left transition last:border-0 hover:bg-[#f5faf7] ${item.is_read ? "" : "bg-[#f2faf5]"}`}>
+              <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${item.is_read ? "bg-transparent" : "bg-[#16845c]"}`} />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline justify-between gap-2"><span className="text-sm font-bold text-[#1e332a]">{item.title}</span><span className="shrink-0 text-[10px] font-semibold text-[#819087]">{timeAgo(item.created_at)}</span></span>
+                <span className="mt-0.5 block break-words text-xs leading-5 text-[#65766c]">{item.body}</span>
+              </span>
+            </button>)}
+            {!data.items.length && <p className="px-4 py-8 text-center text-sm text-[#65766c]">You are all caught up. Booking updates and chat messages will show here.</p>}
+          </div>
+        </div>
+      </>}
+    </div>
+  );
+}
+
+function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => void }) {
+  const [thread, setThread] = useState<ChatThread | null>(null);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
+  const load = useCallback(async () => {
+    try {
+      setThread(await api(`/bookings/${bookingId}/messages`));
+      setError("");
+    } catch (errorObject) {
+      setError(errorObject instanceof Error ? errorObject.message : "Could not load chat");
+    }
+  }, [bookingId]);
+
+  useEffect(() => {
+    let active = true;
+    api(`/bookings/${bookingId}/messages`)
+      .then((data) => { if (active) { setThread(data); setError(""); } })
+      .catch((errorObject: unknown) => { if (active) setError(errorObject instanceof Error ? errorObject.message : "Could not load chat"); });
+    const timer = window.setInterval(() => { void load(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [bookingId, load]);
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+  }, [thread?.messages.length]);
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    const body = text.trim();
+    if (!body) return;
+    setSending(true);
+    try {
+      await api(`/bookings/${bookingId}/messages`, { method: "POST", body: JSON.stringify({ body }) });
+      setText("");
+      await load();
+    } catch (errorObject) {
+      setError(errorObject instanceof Error ? errorObject.message : "Could not send message");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const chatOpen = thread ? ["requested", "accepted"].includes(thread.status) : true;
+  const quickReplies = ["Hi! I'm on my way.", "Where should we meet?", "Let's meet at the pickup point.", "Is the fare fixed?"];
+  const statusTone = thread ? (thread.status === "accepted" ? "badge badge-green" : thread.status === "requested" ? "badge badge-amber" : "badge badge-red") : "badge badge-slate";
+  return (
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-950/55 backdrop-blur-sm sm:items-center sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={`Chat with ${thread?.other_name || "the other rider"}`} className="flex h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:h-[min(42rem,calc(100dvh-3rem))] sm:rounded-3xl">
+        <div className="chat-header relative px-5 pb-4 pt-5 text-white">
+          <div className="flex items-start gap-3">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-white/20 bg-white/10 text-base font-extrabold text-[#b3ebc3]">{(thread?.other_name || "C").trim().charAt(0).toUpperCase()}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="truncate text-base font-extrabold">{thread?.other_name || "Loading chat..."}</p>
+                {thread && <span className={statusTone}>{pretty(thread.status)}</span>}
+              </div>
+              {thread && <p className="mt-1 text-xs text-[#d4e0d8]">{thread.ride.origin} → {thread.ride.destination}</p>}
+              {thread && <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#cfe0d5]"><span className="inline-flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{formatDeparture(thread.ride.departure_time)}</span><span className="font-bold text-[#a6e5bb]">{priceLabel(thread.ride)}</span></p>}
+            </div>
+            <button type="button" aria-label="Close chat" onClick={onClose} className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20"><Icon name="close" className="h-4 w-4" /></button>
+          </div>
+        </div>
+        {thread && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2e9e3] bg-[#f7faf8] px-4 py-2.5 text-xs text-[#65766c]">
+          {thread.status === "accepted" ? (thread.other_phone ? <a href={`tel:${thread.other_phone}`} className="btn btn-emerald btn-sm"><Icon name="phone" className="h-4 w-4" />Call {thread.other_phone}</a> : <span>Booking accepted. No phone number is available for this account.</span>) : <span>Phone numbers are shared after the driver accepts the booking.</span>}
+          <span>Agree on price, pickup, and drop in chat.</span>
+        </div>}
+        <div ref={listRef} className="flex-1 space-y-2 overflow-y-auto bg-[#f4f7f5] px-4 py-4" aria-live="polite">
+          {!thread && !error && <p className="text-sm text-[#65766c]">Loading messages...</p>}
+          {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
+          {thread && !thread.messages.length && <div className="mx-auto mt-6 max-w-xs rounded-2xl border border-dashed border-[#cddbd1] bg-white/70 px-4 py-5 text-center">
+            <span className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-[#e8f4eb] text-[#16845c]"><Icon name="message" className="h-5 w-5" /></span>
+            <p className="mt-2 text-sm font-bold text-[#31443a]">Start the conversation</p>
+            <p className="mt-1 text-xs leading-5 text-[#65766c]">Agree on the fare, pickup point, and drop point with {thread.other_name}.</p>
+          </div>}
+          {thread?.messages.map((message, index) => {
+            const previous = thread.messages[index - 1];
+            const sameSender = previous?.sender_id === message.sender_id;
+            return <div key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"} ${sameSender ? "mt-1" : "mt-3"}`}>
+              <div className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${message.mine ? "rounded-br-md bg-[#16845c] text-white" : "rounded-bl-md border border-[#e2e9e3] bg-white text-[#243a30]"}`}>
+                <p className="whitespace-pre-wrap break-words">{message.body}</p>
+                <p className={`mt-1 text-[10px] ${message.mine ? "text-white/70" : "text-[#7a8b82]"}`}>{new Date(message.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
+              </div>
+            </div>;
+          })}
+        </div>
+        {chatOpen ? <>
+          <div className="flex gap-2 overflow-x-auto border-t border-[#e2e9e3] bg-white px-4 pt-3">
+            {quickReplies.map((reply) => <button key={reply} type="button" onClick={() => { setText(reply); inputRef.current?.focus(); }} className="shrink-0 rounded-full border border-[#d6e5db] bg-[#f7faf8] px-3 py-1.5 text-xs font-semibold text-[#31443a] transition hover:border-[#16845c] hover:text-[#126b4b]">{reply}</button>)}
+          </div>
+          <form onSubmit={send} className="flex items-end gap-2 bg-white px-4 pb-4 pt-3">
+            <input ref={inputRef} value={text} onChange={(event) => setText(event.target.value)} maxLength={1000} required placeholder="Type a message..." aria-label={`Message to ${thread?.other_name || "the other rider"}`} className="input min-w-0 flex-1" />
+            <button disabled={sending || !text.trim()} aria-label="Send message" className="btn btn-emerald h-12 w-12 shrink-0 rounded-full !p-0"><Icon name="send" className="h-5 w-5" /></button>
+          </form>
+        </> : <p className="border-t border-[#e2e9e3] bg-white px-4 py-4 text-xs font-semibold text-[#65766c]">This chat is closed because the booking was cancelled or rejected.</p>}
+      </div>
+    </div>
+  );
+}
 
 function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navigate: (page: Page) => void }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [chatBookingId, setChatBookingId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -1410,6 +1696,7 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             </div>
             <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(ride.departure_time)}</p>
             <p className="mt-1 text-sm text-[#65766c]">{ride.available_seats} of {ride.total_seats ?? ride.available_seats} seats available</p>
+            <p className="mt-1 text-sm font-semibold text-[#126b4b]">{priceLabel(ride)}</p>
             {ride.status === "scheduled" && <button disabled={busy === `ride-${ride.id}`} onClick={() => action(`ride-${ride.id}`, `/rides/${ride.id}/cancel`, "Ride cancelled", "Cancel this ride? Accepted and pending bookings will also be cancelled.")} className="btn btn-danger btn-sm mt-3">{busy === `ride-${ride.id}` ? "Cancelling..." : "Cancel ride"}</button>}
           </article>)}
             {!data.offered_rides.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
@@ -1430,8 +1717,13 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
               <span className={badgeTone(booking.status)}>{pretty(booking.status)}</span>
             </div>
             <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
-            <p className="mt-1 text-sm text-[#65766c]">With {booking.ride.driver_name}</p>
-            {["requested", "accepted"].includes(booking.status) && <button disabled={busy === `booking-${booking.id}`} onClick={() => action(`booking-${booking.id}`, `/bookings/${booking.id}/cancel`, "Booking cancelled", "Cancel this booking?")} className="btn btn-danger btn-sm mt-3">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>}
+            <p className="mt-1 text-sm text-[#65766c]">With {booking.ride.driver_name} · <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
+            {booking.status === "accepted" && booking.driver_phone && <a href={`tel:${booking.driver_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call driver · {booking.driver_phone}</a>}
+            {["requested", "accepted"].includes(booking.status) && <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with driver"}</button>
+              <button disabled={busy === `booking-${booking.id}`} onClick={() => action(`booking-${booking.id}`, `/bookings/${booking.id}/cancel`, "Booking cancelled", "Cancel this booking?")} className="btn btn-danger btn-sm">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>
+            </div>}
+            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} />}
           </article>)}
             {!data.bookings.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
               <p className="text-sm text-[#64766c]">You have not requested a seat yet.</p>
@@ -1452,10 +1744,16 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             </div>
             <p className="mt-1 text-sm text-[#65766c]">{booking.ride.origin} → {booking.ride.destination}</p>
             <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
-            {booking.status === "requested" && <div className="mt-4 flex gap-2">
-              <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=true`, "Booking accepted")} className="btn btn-emerald btn-sm">Accept</button>
-              <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=false`, "Booking rejected")} className="btn btn-outline btn-sm">Reject</button>
+            <p className="mt-1 text-sm text-[#65766c]">Fare: <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
+            {booking.status === "accepted" && booking.passenger_phone && <a href={`tel:${booking.passenger_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call passenger · {booking.passenger_phone}</a>}
+            {["requested", "accepted"].includes(booking.status) && <div className="mt-4 flex flex-wrap gap-2">
+              {booking.status === "requested" && <>
+                <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=true`, "Booking accepted")} className="btn btn-emerald btn-sm">Accept</button>
+                <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=false`, "Booking rejected")} className="btn btn-outline btn-sm">Reject</button>
+              </>}
+              <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with passenger"}</button>
             </div>}
+            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} />}
           </article>)}
             {!data.incoming_bookings.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center text-sm text-[#64766c] md:col-span-2">New booking requests for your rides will show here.</p>}
           </div>
@@ -1467,12 +1765,12 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
 
 function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (user: User) => void; setMessage: MessageHandler }) {
   const [profile, setProfile] = useState<{
-    profile: { preferred_time: string | null; phone: string | null; workplace_id: number | null; company: string | null } | null;
+    profile: { preferred_time: string | null; phone: string | null; workplace_id: number | null; workplace_name: string | null; company: string | null } | null;
     vehicle: Vehicle | null;
     verification_status: string;
   } | null>(null);
   const [workplaces, setWorkplaces] = useState<{ id: number; name: string }[]>([]);
-  const [workplaceId, setWorkplaceId] = useState("");
+  const [workplaceName, setWorkplaceName] = useState("");
   const [company, setCompany] = useState("");
   const [vehicleForm, setVehicleForm] = useState<VehicleDetails>(emptyVehicleDetails());
   const [driverFormOpen, setDriverFormOpen] = useState(false);
@@ -1493,7 +1791,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   useEffect(() => {
     api("/profile").then((data) => {
       setProfile(data);
-      setWorkplaceId(data.profile?.workplace_id ? String(data.profile.workplace_id) : "");
+      setWorkplaceName(data.profile?.workplace_name || "");
       setCompany(data.profile?.company || "");
       const savedTime = data.profile?.preferred_time || "";
       setPreferredTime(/^\d{2}:\d{2}/.test(savedTime) ? savedTime.slice(0, 5) : "");
@@ -1534,12 +1832,15 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setProfileSaving(true);
-    const selectedWorkplace = Number(workplaceId) || null;
+    const trimmedWorkplace = workplaceName.trim();
+    const matchedWorkplace = workplaces.find((item) => item.name.toLowerCase() === trimmedWorkplace.toLowerCase());
+    const selectedWorkplace = matchedWorkplace ? matchedWorkplace.id : null;
+    const nextCompany = company.trim();
     const previousCompany = profile?.profile?.company || "";
     try {
-      const companyChanged = !!company && company !== previousCompany && !!user?.is_verified;
-      await api("/profile", { method: "PUT", body: JSON.stringify({ workplace_id: selectedWorkplace, preferred_time: preferredTime || null, company: company || null }) });
-      setProfile((current) => current ? { ...current, verification_status: companyChanged ? "not_submitted" : current.verification_status, profile: { ...current.profile, workplace_id: selectedWorkplace, preferred_time: preferredTime || null, company: company || null, phone: current.profile?.phone || null } } : current);
+      const companyChanged = !!nextCompany && nextCompany.toLowerCase() !== previousCompany.toLowerCase() && !!user?.is_verified;
+      await api("/profile", { method: "PUT", body: JSON.stringify({ workplace_id: selectedWorkplace, workplace_name: trimmedWorkplace || null, preferred_time: preferredTime || null, company: nextCompany || null }) });
+      setProfile((current) => current ? { ...current, verification_status: companyChanged ? "not_submitted" : current.verification_status, profile: { ...current.profile, workplace_id: selectedWorkplace, workplace_name: trimmedWorkplace || null, preferred_time: preferredTime || null, company: nextCompany || null, phone: current.profile?.phone || null } } : current);
       if (companyChanged && user) {
         setUser({ ...user, is_verified: false });
         setMessage("Company updated. Verify your new work email to keep driver access.", "info");
@@ -1574,7 +1875,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   }
 
   async function sendWorkEmailCode() {
-    if (!company || company !== (profile?.profile?.company || "")) {
+    if (!company.trim() || company.trim().toLowerCase() !== (profile?.profile?.company || "").toLowerCase()) {
       setMessage("Select your company in Commuter details and save it first.", "error");
       return;
     }
@@ -1597,7 +1898,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
       setProfile((current) => current ? { ...current, verification_status: result.status } : current);
       setWorkplaceChallenge(null);
       setWorkplaceCode("");
-      setMessage("Work email verified. Your workplace is verified.");
+      setMessage(result.status === "approved" ? "Work email verified. Your workplace is verified." : "Work email confirmed. An administrator will review your company and verify your account.", result.status === "approved" ? "success" : "info");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not verify work email", "error"); }
     finally { setWorkplaceVerifying(false); }
   }
@@ -1665,10 +1966,12 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
 
   const verificationStatus = user?.is_verified ? "approved" : profile?.verification_status || "not_submitted";
   const verificationPending = profile?.verification_status === "pending";
-  const selectedCompany = companies.find((item) => item.name === company);
+  const selectedCompany = companies.find((item) => item.name.toLowerCase() === company.trim().toLowerCase());
   const companyHint = selectedCompany
-    ? `Use your work email at ${company} (for example name@${selectedCompany.domains[0]}).`
-    : "Select your company in Commuter details, save it, then verify your work email.";
+    ? `Use your work email at ${selectedCompany.name} (for example name@${selectedCompany.domains[0]}).`
+    : company.trim()
+      ? "We do not have a domain list for this company yet. Use your work email (not a personal email). An administrator will review it."
+      : "Add your company in Commuter details, save it, then verify your work email.";
   const licenceApproved = profile?.vehicle?.license_status === "approved";
   const driverRequirements = [
     { label: "Work email verified", met: !!user?.is_verified },
@@ -1715,17 +2018,14 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
           <h2 className="text-lg font-extrabold">Commuter details</h2>
           <p className="mt-1 text-sm text-[#65766c]">Choose your company, usual workplace, and preferred travel time.</p>
           <label className="mt-5 block text-sm font-semibold">Company
-            <select name="company" required value={company} onChange={(event) => setCompany(event.target.value)} className="input mt-2">
-              <option value="">Select your company</option>
-              {companies.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
-            </select>
-            <span className="mt-1 block text-xs font-normal text-slate-500">We check your work email domain against this company.</span>
+            <input name="company" required minLength={2} maxLength={160} list="profile-companies" autoComplete="organization" value={company} onChange={(event) => setCompany(event.target.value)} placeholder="Select your company or type its name" className="input mt-2" />
+            <datalist id="profile-companies">{companies.map((item) => <option key={item.name} value={item.name} />)}</datalist>
+            <span className="mt-1 block text-xs font-normal text-slate-500">Choose from the list or type your company. For listed companies, we check your work email domain. Other companies go to an administrator for review.</span>
           </label>
           <label className="mt-4 block text-sm font-semibold">Workplace
-            <select name="workplace_id" value={workplaceId} onChange={(event) => setWorkplaceId(event.target.value)} className="input mt-2">
-              <option value="">Select workplace</option>
-              {workplaces.map((workplace) => <option key={workplace.id} value={workplace.id}>{workplace.name}</option>)}
-            </select>
+            <input name="workplace" maxLength={160} list="profile-workplaces" value={workplaceName} onChange={(event) => setWorkplaceName(event.target.value)} placeholder="Select a workplace or type its name" className="input mt-2" />
+            <datalist id="profile-workplaces">{workplaces.map((workplace) => <option key={workplace.id} value={workplace.name} />)}</datalist>
+            <span className="mt-1 block text-xs font-normal text-slate-500">Choose from the list or type your office or landmark.</span>
           </label>
           <label className="mt-4 block text-sm font-semibold">Preferred time
             <input name="preferred_time" type="time" value={preferredTime} onChange={(event) => setPreferredTime(event.target.value)} className="input mt-2" />
@@ -1745,7 +2045,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
               <input name="work_email" type="email" autoComplete="email" required value={workEmail} onChange={(event) => { setWorkEmail(event.target.value); setWorkplaceChallenge(null); setWorkplaceCode(""); }} placeholder={selectedCompany ? `name@${selectedCompany.domains[0]}` : "name@company.com"} className="input mt-2" />
             </label>
             <p className="mt-1.5 text-xs text-[#6b7c73]">{companyHint}</p>
-            {!workplaceChallenge ? <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending || !workEmail || !company} className="btn btn-emerald mt-4">{workplaceSending ? "Sending code..." : "Send code to work email"}</button> : <>
+            {!workplaceChallenge ? <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending || !workEmail || !company.trim()} className="btn btn-emerald mt-4">{workplaceSending ? "Sending code..." : "Send code to work email"}</button> : <>
               <p className="mt-4 text-sm text-slate-600">Enter the 6-digit code sent to {workEmail}. It expires in 5 minutes.</p>
               {workplaceChallenge.dev_code && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">Local development code: <strong>{workplaceChallenge.dev_code}</strong></p>}
               <div className="mt-3 flex flex-col gap-2 sm:flex-row">
@@ -1754,7 +2054,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
               </div>
               <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending} className="mt-3 text-sm font-semibold text-emerald-700 disabled:opacity-50">{workplaceSending ? "Sending..." : "Send a new code"}</button>
             </>}
-            <p className="mt-3 text-xs text-slate-500">The email domain must match the company saved in Commuter details. You can change your company there if needed.</p>
+            <p className="mt-3 text-xs text-slate-500">For companies in the list, the email domain must match the company saved in Commuter details. For a company you typed, an administrator reviews your work email.</p>
           </>}
         </section>
 

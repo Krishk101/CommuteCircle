@@ -1,22 +1,27 @@
 import re
 from datetime import date, datetime
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from typing import Literal
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from .catalog import COMPANY_BY_NAME, VEHICLE_BRANDS
+
+COMPANY_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 &.,'()\-/]{1,159}")
 
 
 def canonical_company(value: object) -> object:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError("Choose a company from the list")
-    name = value.strip()
+        raise ValueError("Enter a company name or choose one from the list")
+    name = " ".join(value.split())
     if not name:
         return None
     company = COMPANY_BY_NAME.get(name.casefold())
-    if not company:
-        raise ValueError("Choose a company from the list")
-    return company["name"]
+    if company:
+        return company["name"]
+    if not COMPANY_NAME_PATTERN.fullmatch(name):
+        raise ValueError("Enter a valid company name")
+    return name
 
 
 class RegisterRequest(BaseModel):
@@ -93,12 +98,13 @@ class ProfileRequest(BaseModel):
     preferred_time: str | None = Field(default=None, max_length=30)
     phone: str | None = Field(default=None, max_length=30)
     company: str | None = Field(default=None, max_length=160)
+    workplace_name: str | None = Field(default=None, max_length=160)
 
-    @field_validator("preferred_time", "phone", mode="before")
+    @field_validator("preferred_time", "phone", "workplace_name", mode="before")
     @classmethod
     def strip_optional_text(cls, value: object) -> object:
         if isinstance(value, str):
-            return value.strip() or None
+            return " ".join(value.split()) or None
         return value
 
     @field_validator("company", mode="before")
@@ -137,14 +143,18 @@ class VehicleRequest(BaseModel):
         if value is None:
             return None
         if not isinstance(value, str):
-            raise ValueError("Choose a valid vehicle make")
-        make = value.strip()
+            raise ValueError("Enter a valid vehicle brand or company")
+        make = " ".join(value.split())
         if not make:
             return None
+        if len(make) < 2 or len(make) > 80:
+            raise ValueError("Enter a valid vehicle brand or company")
         vehicle_type = info.data.get("vehicle_type")
         brands = VEHICLE_BRANDS.get(vehicle_type) if isinstance(vehicle_type, str) else None
-        if brands is not None and make not in brands:
-            raise ValueError("Choose a valid vehicle make for this vehicle type")
+        if brands:
+            for listed in brands:
+                if listed.casefold() == make.casefold():
+                    return listed
         return make
 
     @field_validator("color", mode="before")
@@ -223,6 +233,17 @@ class WorkplaceEmailVerifyRequest(BaseModel):
     code: str = Field(pattern=r"^\d{6}$")
 
 
+class ChatMessageRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("body", mode="before")
+    @classmethod
+    def strip_body(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
 class RideRequest(BaseModel):
     origin: str = Field(min_length=2, max_length=255)
     destination: str = Field(min_length=2, max_length=255)
@@ -231,6 +252,16 @@ class RideRequest(BaseModel):
     pickup_location: str | None = Field(default=None, max_length=255)
     recurrence_days: list[str] = Field(default_factory=list)
     recurrence_end: str | None = None
+    price_type: Literal["free", "paid"] = "free"
+    price_per_seat: int | None = Field(default=None, ge=1, le=5000)
+
+    @model_validator(mode="after")
+    def check_price(self):
+        if self.price_type == "paid" and self.price_per_seat is None:
+            raise ValueError("Enter the price per seat for a paid ride")
+        if self.price_type == "free":
+            self.price_per_seat = None
+        return self
 
     @field_validator("origin", "destination", mode="before")
     @classmethod

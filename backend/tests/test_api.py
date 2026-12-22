@@ -459,10 +459,22 @@ def test_workplace_email_driver_catalog_photo_and_admin_overview(tmp_path, monke
     assert companies.status_code == 200
     assert any(company["name"] == "HCLTech" for company in companies.json())
     assert client.get("/api/profile", headers=headers).json()["profile"]["company"] == "HCLTech"
-    assert client.put("/api/profile", headers=headers, json={"company": "Not A Company"}).status_code == 422
+    assert client.put("/api/profile", headers=headers, json={"company": "!"}).status_code == 422
+    assert client.put("/api/profile", headers=headers, json={"company": "Acme Labs"}).status_code == 200
+    assert client.get("/api/profile", headers=headers).json()["profile"]["company"] == "Acme Labs"
     assert client.put("/api/profile", headers=headers, json={"company": "Infosys"}).status_code == 200
     assert client.get("/api/profile", headers=headers).json()["profile"]["company"] == "Infosys"
     assert client.put("/api/profile", headers=headers, json={"company": "HCLTech"}).status_code == 200
+    assert client.put("/api/profile", headers=headers, json={"workplace_name": "My Own Office"}).status_code == 200
+    assert client.get("/api/profile", headers=headers).json()["profile"]["workplace_name"] == "My Own Office"
+    from backend.app.models import Workplace
+    with TestingSessionLocal() as db:
+        db.add(Workplace(name="Cyber City", location="Gurugram"))
+        db.commit()
+    assert client.put("/api/profile", headers=headers, json={"workplace_name": "cyber city"}).status_code == 200
+    linked_profile = client.get("/api/profile", headers=headers).json()["profile"]
+    assert linked_profile["workplace_name"] == "Cyber City"
+    assert linked_profile["workplace_id"] is not None
 
     assert client.post("/api/verification/email-otp", headers=headers, json={"work_email": "me@gmail.com"}).status_code == 422
     otp = client.post("/api/verification/email-otp", headers=headers, json={"work_email": "Driver.One@hcltech.com"})
@@ -488,8 +500,14 @@ def test_workplace_email_driver_catalog_photo_and_admin_overview(tmp_path, monke
         "registration_number": "DL 01 AB 2222", "license_number": "DL1420110012345",
         "license_expiry": "2032-12-31", "vehicle_type": "two_wheeler", "capacity": 2,
     }
-    assert client.put("/api/profile/vehicle", headers=headers, json={**base_vehicle, "make": "Maruti Suzuki"}).status_code == 422
+    assert client.put("/api/profile/vehicle", headers=headers, json={**base_vehicle, "make": "A"}).status_code == 422
     assert client.put("/api/profile/vehicle", headers=headers, json={**base_vehicle, "license_expiry": "2020-01-01"}).status_code == 422
+    saved = client.put("/api/profile/vehicle", headers=headers, json={**base_vehicle, "make": "honda"})
+    assert saved.status_code == 200
+    assert saved.json()["make"] == "Honda"
+    assert client.put("/api/profile/vehicle", headers=headers, json={**base_vehicle, "make": "Kinetic Green"}).status_code == 200
+    assert client.put("/api/profile/vehicle", headers=headers, json={**base_vehicle, "make": "My Custom Bikes"}).status_code == 200
+    assert client.get("/api/profile", headers=headers).json()["vehicle"]["make"] == "My Custom Bikes"
     saved = client.put("/api/profile/vehicle", headers=headers, json=base_vehicle)
     assert saved.status_code == 200
     assert saved.json()["make"] == "Honda"
@@ -545,3 +563,127 @@ def test_workplace_email_driver_catalog_photo_and_admin_overview(tmp_path, monke
     assert data["pending_verifications"][0]["evidence"] == "employee id 12345"
     assert data["pending_licenses"][0]["make"] == "Maruti Suzuki"
     assert data["recent_users"]
+
+
+def test_ride_pricing_booking_chat_and_custom_company_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("PRIVATE_UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setenv("APP_ENV", "test")
+    driver = register("Chat Driver", "9876543230", company="HCLTech")
+    headers = {"Authorization": f"Bearer {driver['access_token']}"}
+    otp = client.post("/api/verification/email-otp", headers=headers, json={"work_email": "chat.driver@hcltech.com"})
+    assert otp.status_code == 200
+    verified = client.post("/api/verification/email-verify", headers=headers, json={
+        "challenge_id": otp.json()["challenge_id"], "code": otp.json()["dev_code"],
+    })
+    assert verified.json()["status"] == "approved"
+    vehicle = client.put("/api/profile/vehicle", headers=headers, json={
+        "make": "Royal Enfield", "model": "Classic 350", "registration_number": "DL 01 AB 7777",
+        "license_number": "DL1420110077777", "license_expiry": "2032-12-31",
+        "vehicle_type": "two_wheeler", "capacity": 2,
+    })
+    assert vehicle.status_code == 200
+    assert client.post("/api/profile/vehicle/license", headers=headers, files={
+        "file": ("licence.pdf", b"%PDF-1.4 chat driver licence", "application/pdf"),
+    }).status_code == 200
+    with TestingSessionLocal() as db:
+        admin = db.scalar(select(User).where(User.phone == "+919876543230"))
+        admin.role = "admin"
+        db.commit()
+    license_id = client.get("/api/admin/licenses", headers=headers).json()[0]["id"]
+    assert client.post(f"/api/admin/licenses/{license_id}/decision?approved=true", headers=headers).status_code == 200
+
+    base_ride = {
+        "origin": "Dwarka Sector 21", "destination": "Cyber City",
+        "departure_time": "2030-01-01T08:30:00+05:30", "seats": 1,
+    }
+    free_ride = client.post("/api/rides", headers=headers, json=base_ride)
+    assert free_ride.status_code == 200
+    assert free_ride.json()[0]["price_type"] == "free"
+    assert free_ride.json()[0]["price_per_seat"] is None
+    assert client.post("/api/rides", headers=headers, json={
+        **base_ride, "price_type": "paid",
+    }).status_code == 422
+    paid_ride = client.post("/api/rides", headers=headers, json={
+        **base_ride, "price_type": "paid", "price_per_seat": 60,
+    })
+    assert paid_ride.status_code == 200
+    paid = paid_ride.json()[0]
+    assert paid["price_type"] == "paid" and paid["price_per_seat"] == 60
+    paid_id = paid["id"]
+    assert client.get(f"/api/rides/{paid_id}").json()["price_per_seat"] == 60
+
+    passenger = register("Chat Passenger", "9876543231", company="Acme Labs")
+    passenger_headers = {"Authorization": f"Bearer {passenger['access_token']}"}
+    assert client.post("/api/verification/email-otp", headers=passenger_headers, json={
+        "work_email": "passenger@gmail.com",
+    }).status_code == 422
+    custom_otp = client.post("/api/verification/email-otp", headers=passenger_headers, json={
+        "work_email": "passenger@acmelabs.in",
+    })
+    assert custom_otp.status_code == 200
+    custom_verify = client.post("/api/verification/email-verify", headers=passenger_headers, json={
+        "challenge_id": custom_otp.json()["challenge_id"], "code": custom_otp.json()["dev_code"],
+    })
+    assert custom_verify.status_code == 200
+    assert custom_verify.json()["status"] == "pending"
+    assert custom_verify.json()["user"]["is_verified"] is False
+    assert client.post(f"/api/rides/{paid_id}/book", headers=passenger_headers).status_code == 403
+    overview = client.get("/api/admin/overview", headers=headers).json()
+    pending = next(item for item in overview["pending_verifications"] if item["company"] == "Acme Labs")
+    assert pending["work_email"] == "passenger@acmelabs.in"
+    assert client.post(f"/api/admin/verifications/{pending['id']}/decision?approved=true", headers=headers).status_code == 200
+    assert client.get("/api/auth/me", headers=passenger_headers).json()["is_verified"] is True
+
+    booking = client.post(f"/api/rides/{paid_id}/book", headers=passenger_headers)
+    assert booking.status_code == 200
+    booking_id = booking.json()["id"]
+    thread = client.get(f"/api/bookings/{booking_id}/messages", headers=passenger_headers)
+    assert thread.status_code == 200
+    assert thread.json()["messages"] == []
+    assert thread.json()["other_name"] == "Chat Driver"
+    assert thread.json()["ride"]["price_per_seat"] == 60
+    sent = client.post(f"/api/bookings/{booking_id}/messages", headers=passenger_headers, json={
+        "body": "  Can we meet at 8:15 near the metro?  ",
+    })
+    assert sent.status_code == 200
+    assert sent.json()["body"] == "Can we meet at 8:15 near the metro?"
+    assert sent.json()["mine"] is True
+    assert client.post(f"/api/bookings/{booking_id}/messages", headers=passenger_headers, json={"body": "   "}).status_code == 422
+    driver_thread = client.get(f"/api/bookings/{booking_id}/messages", headers=headers).json()
+    assert driver_thread["other_name"] == "Chat Passenger"
+    assert driver_thread["messages"][0]["mine"] is False
+    reply = client.post(f"/api/bookings/{booking_id}/messages", headers=headers, json={
+        "body": "Yes, and I will drop you at Cyber Hub.",
+    })
+    assert reply.status_code == 200
+
+    outsider = register("Chat Outsider", "9876543232", company="HCLTech")
+    outsider_headers = {"Authorization": f"Bearer {outsider['access_token']}"}
+    assert client.get(f"/api/bookings/{booking_id}/messages", headers=outsider_headers).status_code == 403
+    assert client.post(f"/api/bookings/{booking_id}/messages", headers=outsider_headers, json={"body": "Hello"}).status_code == 403
+
+    assert thread.json()["other_phone"] is None
+    driver_notes = client.get("/api/notifications", headers=headers).json()
+    assert driver_notes["items"][0]["title"] == "New message from Chat Passenger"
+    passenger_notes = client.get("/api/notifications", headers=passenger_headers).json()
+    assert passenger_notes["items"][0]["title"] == "New message from Chat Driver"
+    assert passenger_notes["unread_count"] >= 1
+
+    assert client.post(f"/api/bookings/{booking_id}/decision?accepted=true", headers=headers).status_code == 200
+    accepted_note = client.get("/api/notifications", headers=passenger_headers).json()["items"][0]
+    assert accepted_note["title"] == "Ride accepted"
+    assert "Phone numbers are now shared" in accepted_note["body"]
+    shared = client.get(f"/api/bookings/{booking_id}/messages", headers=passenger_headers).json()
+    assert shared["other_phone"] == "+919876543230"
+    assert client.get(f"/api/bookings/{booking_id}/messages", headers=headers).json()["other_phone"] == "+919876543231"
+    passenger_dashboard = client.get("/api/dashboard", headers=passenger_headers).json()
+    assert passenger_dashboard["bookings"][0]["driver_phone"] == "+919876543230"
+    driver_dashboard = client.get("/api/dashboard", headers=headers).json()
+    incoming = next(item for item in driver_dashboard["incoming_bookings"] if item["id"] == booking_id)
+    assert incoming["passenger_phone"] == "+919876543231"
+    assert client.post("/api/notifications/read-all", headers=passenger_headers).status_code == 200
+    assert client.get("/api/notifications", headers=passenger_headers).json()["unread_count"] == 0
+    assert client.post("/api/notifications/999999/read", headers=passenger_headers).status_code == 404
+    assert client.post(f"/api/bookings/{booking_id}/cancel", headers=passenger_headers).status_code == 200
+    assert client.get("/api/notifications", headers=headers).json()["items"][0]["title"] == "Booking cancelled"
+    assert client.post(f"/api/bookings/{booking_id}/messages", headers=passenger_headers, json={"body": "Still there?"}).status_code == 409

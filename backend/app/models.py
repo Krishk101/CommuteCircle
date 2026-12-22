@@ -37,6 +37,7 @@ class CommuterProfile(Base):
     preferred_time: Mapped[str | None] = mapped_column(String(30), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
     company: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    custom_workplace: Mapped[str | None] = mapped_column(String(160), nullable=True)
     user: Mapped["User"] = relationship(back_populates="profile")
 
 
@@ -108,6 +109,8 @@ class Ride(Base):
     status: Mapped[str] = mapped_column(String(30), default="scheduled", index=True)
     recurrence_rule_id: Mapped[int | None] = mapped_column(ForeignKey("recurrence_rules.id"), nullable=True)
     pickup_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    price_type: Mapped[str] = mapped_column(String(10), default="free")
+    price_per_seat: Mapped[int | None] = mapped_column(Integer, nullable=True)
     driver: Mapped["User"] = relationship(back_populates="rides")
     bookings: Mapped[list["Booking"]] = relationship(back_populates="ride")
 
@@ -129,3 +132,26 @@ class Booking(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     ride: Mapped["Ride"] = relationship(back_populates="bookings")
     passenger: Mapped["User"] = relationship(back_populates="bookings")
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.id"), index=True)
+    sender_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    booking: Mapped["Booking"] = relationship()
+    sender: Mapped["User"] = relationship()
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(160))
+    body: Mapped[str] = mapped_column(Text)
+    booking_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
