@@ -1,32 +1,41 @@
 import hashlib
 import hmac
+import json
+import logging
 import os
 import re
 import secrets
 import smtplib
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from dotenv import load_dotenv
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from .catalog import COMPANIES, VEHICLE_BRANDS, company_domains, email_matches_company, is_listed_company
 from .database import engine, initialize_database, get_db, SessionLocal
-from .models import Booking, ChatMessage, CommuterProfile, Notification, OtpChallenge, RecurrenceRule, Ride, User, Verification, Vehicle, Workplace, utc_now
+from .models import (
+    AuditLog, Booking, ChatMessage, CommuterProfile, LoginAttempt, Notification, OtpChallenge,
+    RecurrenceRule, Ride, User, UserSession, Verification, Vehicle, Workplace, utc_now,
+)
 from .schemas import (
     ChatMessageRequest, LoginRequest, ProfileRequest, RegisterRequest, RideRequest, SignupOtpRequest,
     OtpResendRequest, OtpVerifyRequest, VerificationRequest, VehicleRequest,
@@ -41,8 +50,18 @@ SECRET_KEY = os.getenv("JWT_SECRET", "")
 LICENSE_HASH_KEY = os.getenv("LICENSE_HASH_KEY", SECRET_KEY if not IS_SECURE_ENV else "")
 ALGORITHM = "HS256"
 SESSION_COOKIE = "commutecircle_session"
-SESSION_MAX_AGE = 12 * 60 * 60
+SESSION_MAX_AGE = int(os.getenv("SESSION_MAX_AGE_HOURS", "12")) * 60 * 60
 OTP_RESEND_COOLDOWN = 60
+LOGIN_MAX_ATTEMPTS = max(1, int(os.getenv("LOGIN_MAX_ATTEMPTS", "5")))
+LOGIN_IP_MAX_ATTEMPTS = max(LOGIN_MAX_ATTEMPTS, 20)
+LOGIN_LOCKOUT_SECONDS = max(60, int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900")))
+logger = logging.getLogger("commutecircle")
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL, logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger.setLevel(getattr(logging, LOG_LEVEL, logging.INFO))
 INDIA_TZ = timezone(timedelta(hours=5, minutes=30))
 ALLOWED_ORIGINS = [
     origin.strip().rstrip("/")
@@ -64,8 +83,40 @@ if IS_SECURE_ENV:
     if engine.dialect.name != "postgresql":
         raise RuntimeError("Production and staging require PostgreSQL; SQLite is supported only in development/test")
 
+# New passwords use Argon2id. The legacy PBKDF2 context only verifies old hashes,
+# and each successful sign-in upgrades the stored hash to Argon2id.
+argon2_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4, hash_len=32, salt_len=16)
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 bearer = HTTPBearer(auto_error=False)
+
+
+def hash_password(password: str) -> str:
+    return argon2_hasher.hash(password)
+
+
+def verify_password(password: str, stored_hash: str | None) -> bool:
+    if not stored_hash:
+        return False
+    if stored_hash.startswith("$argon2"):
+        try:
+            return argon2_hasher.verify(stored_hash, password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            return False
+    try:
+        return pwd_context.verify(password, stored_hash)
+    except (ValueError, TypeError):
+        return False
+
+
+def password_needs_upgrade(stored_hash: str | None) -> bool:
+    if not stored_hash:
+        return False
+    if not stored_hash.startswith("$argon2id$"):
+        return True
+    try:
+        return argon2_hasher.check_needs_rehash(stored_hash)
+    except InvalidHashError:
+        return True
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -88,7 +139,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
-initialize_database()
+if os.getenv("COMMUTECIRCLE_SKIP_DB_INIT") != "1":
+    initialize_database()
 
 
 @app.middleware("http")
@@ -98,11 +150,60 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
     if IS_SECURE_ENV:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["X-Request-ID"] = getattr(request.state, "request_id", "")
     return response
+
+
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    request.state.request_id = uuid.uuid4().hex[:16]
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    return response
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    started = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        # One JSON line per request. Query strings and bodies are not logged,
+        # so search terms, phone numbers, and tokens stay out of the logs.
+        logger.info(json.dumps({
+            "event": "http_request",
+            "request_id": getattr(request.state, "request_id", ""),
+            "method": request.method,
+            "path": request.url.path,
+            "status": status_code,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            "client": request.client.host if request.client else None,
+        }, separators=(",", ":")))
+
+
+@app.exception_handler(SQLAlchemyError)
+async def database_error_handler(request: Request, _error: SQLAlchemyError):
+    request_id = getattr(request.state, "request_id", "-")
+    logger.exception("Database error (request %s) on %s %s", request_id, request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "We could not complete that request. Please try again."})
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, _error: Exception):
+    request_id = getattr(request.state, "request_id", "-")
+    logger.exception("Unhandled error (request %s) on %s %s", request_id, request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "We could not complete that request. Please try again."})
 
 
 def seed_demo_data():
@@ -121,7 +222,7 @@ def seed_demo_data():
             admin = User(
                 name="CommuteCircle Administrator",
                 email="admin@commutecircle.local",
-                password_hash=pwd_context.hash("Admin123!"),
+                password_hash=hash_password("Admin123!"),
                 role="admin",
                 is_verified=True,
             )
@@ -142,7 +243,7 @@ def seed_demo_data():
                 db.add(User(
                     name="CommuteCircle Administrator",
                     email=admin_email,
-                    password_hash=pwd_context.hash(admin_password),
+                    password_hash=hash_password(admin_password),
                     role="admin",
                     is_verified=True,
                 ))
@@ -197,9 +298,21 @@ def seed_demo_data():
         db.close()
 
 
-def create_token(user_id: int) -> str:
+def create_token(user: User, db: Session) -> str:
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=SESSION_MAX_AGE)
+    jti = secrets.token_urlsafe(24)
+    # Remove expired session rows for this user so the table does not grow forever.
+    db.execute(delete(UserSession).where(UserSession.expires_at < utc_now()))
+    db.add(UserSession(user_id=user.id, jti=jti, expires_at=expires.replace(tzinfo=None)))
+    db.commit()
     return jwt.encode(
-        {"sub": str(user_id), "exp": datetime.now(timezone.utc) + timedelta(seconds=SESSION_MAX_AGE)},
+        {
+            "sub": str(user.id),
+            "jti": jti,
+            "iat": int(now.timestamp()),
+            "exp": expires,
+        },
         SECRET_KEY,
         algorithm=ALGORITHM,
     )
@@ -219,14 +332,38 @@ def set_session_cookie(response: Response, token: str):
 
 def decode_user_token(token: str, db: Session) -> User:
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require_exp": True})
         user_id = int(payload["sub"])
+        jti = str(payload["jti"])
     except (JWTError, KeyError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session")
+    session_row = db.scalar(
+        select(UserSession).where(UserSession.jti == jti, UserSession.user_id == user_id)
+    )
+    if not session_row or session_row.revoked_at is not None or session_row.expires_at <= utc_now():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has ended. Sign in again.")
     user = db.get(User, user_id)
     if not user or user.status != "active":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is unavailable")
     return user
+
+
+def same_origin_request(request: Request) -> bool:
+    """CSRF check for cookie-authenticated unsafe requests.
+
+    Accept an allowed Origin or Referer. If the browser sends neither, require the
+    custom X-Requested-With header, which cross-origin pages cannot add without a
+    CORS preflight that this API rejects.
+    """
+    origin = request.headers.get("origin")
+    if origin:
+        return origin.rstrip("/") in ALLOWED_ORIGINS
+    referer = request.headers.get("referer")
+    if referer:
+        parts = urlsplit(referer)
+        if parts.scheme and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}" in ALLOWED_ORIGINS
+    return request.headers.get("x-requested-with", "").lower() == "xmlhttprequest"
 
 
 def current_user(
@@ -238,8 +375,7 @@ def current_user(
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to continue")
     if not credentials and request.method not in {"GET", "HEAD", "OPTIONS"}:
-        origin = request.headers.get("origin", "").rstrip("/")
-        if origin not in ALLOWED_ORIGINS:
+        if not same_origin_request(request):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Request origin is not allowed")
     return decode_user_token(token, db)
 
@@ -252,6 +388,94 @@ def require_verified(user: User):
 def require_admin(user: User):
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Administrator access required")
+
+
+def client_ip(request: Request | None) -> str | None:
+    if request is None or request.client is None:
+        return None
+    return request.client.host
+
+
+def audit(
+    db: Session,
+    action: str,
+    *,
+    actor_id: int | None = None,
+    target_type: str | None = None,
+    target_id: int | str | None = None,
+    detail: dict | None = None,
+    request: Request | None = None,
+):
+    """Record an important security or administrative event. Never pass secrets or full tokens."""
+    db.add(AuditLog(
+        actor_id=actor_id,
+        action=action[:80],
+        target_type=target_type,
+        target_id=str(target_id) if target_id is not None else None,
+        ip_address=client_ip(request),
+        user_agent=(request.headers.get("user-agent", "")[:255] or None) if request else None,
+        detail=json.dumps(detail, default=str, separators=(",", ":")) if detail else None,
+    ))
+
+
+def audit_payload(row: AuditLog) -> dict:
+    detail = None
+    if row.detail:
+        try:
+            detail = json.loads(row.detail)
+        except ValueError:
+            detail = None
+    return {
+        "id": row.id,
+        "actor_id": row.actor_id,
+        "action": row.action,
+        "target_type": row.target_type,
+        "target_id": row.target_id,
+        "ip_address": row.ip_address,
+        "detail": detail,
+        "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+    }
+
+
+def rate_limit_key(scope: str, value: str) -> str:
+    return hashlib.sha256(f"{scope}|{value}".encode()).hexdigest()[:64]
+
+
+def check_login_limit(db: Session, key: str):
+    row = db.get(LoginAttempt, key)
+    if not row or not row.locked_until:
+        return
+    now = utc_now()
+    if row.locked_until > now:
+        wait = int((row.locked_until - now).total_seconds())
+        raise HTTPException(
+            status_code=429,
+            detail="Too many sign-in attempts. Try again later.",
+            headers={"Retry-After": str(max(1, wait))},
+        )
+    # Lockout window expired: reset the counter.
+    row.failed_count = 0
+    row.locked_until = None
+    row.updated_at = now
+    db.commit()
+
+
+def record_login_failure(db: Session, key: str, limit: int):
+    now = utc_now()
+    row = db.get(LoginAttempt, key)
+    if not row:
+        row = LoginAttempt(key=key, failed_count=0, updated_at=now)
+        db.add(row)
+    row.failed_count = (row.failed_count or 0) + 1
+    row.updated_at = now
+    if row.failed_count >= limit:
+        row.locked_until = now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS)
+    return row.failed_count >= limit
+
+
+def clear_login_failures(db: Session, keys: list[str]):
+    if keys:
+        db.execute(delete(LoginAttempt).where(LoginAttempt.key.in_(keys)))
 
 
 def user_payload(user: User) -> dict:
@@ -434,8 +658,13 @@ def notification_payload(row: Notification) -> dict:
 
 
 @app.get("/api/health")
-def health():
-    return {"status": "ok"}
+def health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        logger.exception("Health check database failure")
+        return JSONResponse(status_code=503, content={"status": "degraded", "database": "unavailable"})
+    return {"status": "ok", "database": "ok"}
 
 
 @app.post("/api/auth/register")
@@ -455,7 +684,7 @@ def register(data: RegisterRequest, response: Response, db: Session = Depends(ge
         raise HTTPException(status_code=409, detail="An account already exists for this email or phone")
     user = User(
         name=data.name.strip(), email=email, phone=phone,
-        password_hash=pwd_context.hash(data.password), phone_verified=True,
+        password_hash=hash_password(data.password), phone_verified=True,
     )
     try:
         db.add(user)
@@ -466,7 +695,8 @@ def register(data: RegisterRequest, response: Response, db: Session = Depends(ge
         db.rollback()
         raise HTTPException(status_code=409, detail="An account already exists for this phone number or email") from error
     db.refresh(user)
-    token = create_token(user.id)
+    audit(db, "user.register", actor_id=user.id, target_type="user", target_id=user.id)
+    token = create_token(user, db)
     set_session_cookie(response, token)
     return {"token_type": "bearer", "user": user_payload(user)}
 
@@ -493,24 +723,62 @@ def signup_otp(data: SignupOtpRequest, db: Session = Depends(get_db)):
 
 
 @app.post("/api/auth/login")
-def login(data: LoginRequest, response: Response, db: Session = Depends(get_db)):
+def login(data: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     identifier = data.identifier.strip().lower()
+    ip = client_ip(request) or "unknown"
+    keys = [rate_limit_key("login", f"{identifier}|{ip}"), rate_limit_key("login-ip", ip)]
+    for key, limit in ((keys[0], LOGIN_MAX_ATTEMPTS), (keys[1], LOGIN_IP_MAX_ATTEMPTS)):
+        check_login_limit(db, key)
     user = db.scalar(select(User).where(User.email == identifier))
     if not user:
         phone_input = re.sub(r"[\s()-]", "", data.identifier.strip())
         if re.fullmatch(r"(?:\+91)?[6-9]\d{9}", phone_input):
             phone = normalize_indian_phone(phone_input)
             user = db.scalar(select(User).where(User.phone == phone))
-    if not user or not pwd_context.verify(data.password, user.password_hash):
+    if not user or not verify_password(data.password, user.password_hash):
+        for key, limit in ((keys[0], LOGIN_MAX_ATTEMPTS), (keys[1], LOGIN_IP_MAX_ATTEMPTS)):
+            record_login_failure(db, key, limit)
+        audit(
+            db, "auth.login_failed", actor_id=user.id if user else None,
+            detail={"identifier_hint": identifier[:3] + "***"}, request=request,
+        )
+        db.commit()
         raise HTTPException(status_code=401, detail="Phone/email or password is incorrect")
     if user.phone and not user.phone_verified:
         raise HTTPException(status_code=403, detail="Verify your phone number before signing in")
-    set_session_cookie(response, create_token(user.id))
+    if password_needs_upgrade(user.password_hash):
+        # Safe migration: replace the legacy PBKDF2 hash with Argon2id after a valid sign-in.
+        user.password_hash = hash_password(data.password)
+        audit(db, "auth.password_rehash", actor_id=user.id, target_type="user", target_id=user.id, request=request)
+    clear_login_failures(db, keys)
+    audit(db, "auth.login", actor_id=user.id, target_type="user", target_id=user.id, request=request)
+    token = create_token(user, db)
+    set_session_cookie(response, token)
     return {"token_type": "bearer", "user": user_payload(user)}
 
 
 @app.post("/api/auth/logout")
-def logout(response: Response):
+def logout(
+    request: Request,
+    response: Response,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)] = None,
+    db: Session = Depends(get_db),
+):
+    token = credentials.credentials if credentials else request.cookies.get(SESSION_COOKIE)
+    if not credentials and not same_origin_request(request):
+        raise HTTPException(status_code=403, detail="Request origin is not allowed")
+    if token:
+        try:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            jti = str(payload.get("jti", ""))
+        except (JWTError, KeyError, ValueError):
+            jti = ""
+        if jti:
+            session_row = db.scalar(select(UserSession).where(UserSession.jti == jti))
+            if session_row and session_row.revoked_at is None:
+                session_row.revoked_at = utc_now()
+                audit(db, "auth.logout", actor_id=session_row.user_id, target_type="session", target_id=session_row.id, request=request)
+                db.commit()
     response.delete_cookie(
         key=SESSION_COOKIE,
         path="/api",
@@ -633,7 +901,7 @@ def get_profile(user: User = Depends(current_user), db: Session = Depends(get_db
 
 
 @app.put("/api/profile")
-def update_profile(data: ProfileRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def update_profile(data: ProfileRequest, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = db.scalar(select(CommuterProfile).where(CommuterProfile.user_id == user.id))
     if not profile:
         profile = CommuterProfile(user_id=user.id)
@@ -660,12 +928,15 @@ def update_profile(data: ProfileRequest, user: User = Depends(current_user), db:
         profile.company = data.company
         if company_changed and user.is_verified:
             user.is_verified = False
+            audit(db, "profile.company_changed_reset_verification", actor_id=user.id, target_type="user", target_id=user.id, request=request)
+    audit(db, "profile.update", actor_id=user.id, target_type="user", target_id=user.id, request=request)
     db.commit()
     return {"status": "updated"}
 
 
 @app.post("/api/profile/photo")
 def upload_profile_photo(
+    request: Request,
     file: UploadFile = File(...),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
@@ -677,12 +948,14 @@ def upload_profile_photo(
     if len(content) > 2 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Profile photo must be 2 MB or smaller")
     extension = allowed[file.content_type]
+    if len(content) < 12:
+        raise HTTPException(status_code=415, detail="The uploaded photo is empty or damaged")
     if extension == ".jpg":
-        valid_signature = content.startswith(b"\xff\xd8\xff")
+        valid_signature = content.startswith(b"\xff\xd8\xff") and content.endswith(b"\xff\xd9")
     elif extension == ".png":
-        valid_signature = content.startswith(b"\x89PNG\r\n\x1a\n")
+        valid_signature = content.startswith(b"\x89PNG\r\n\x1a\n") and b"IHDR" in content[:32]
     else:
-        valid_signature = content[:4] == b"RIFF" and content[8:12] == b"WEBP"
+        valid_signature = content[:4] == b"RIFF" and content[8:12] == b"WEBP" and len(content) > 16
     if not valid_signature:
         raise HTTPException(status_code=415, detail="The uploaded photo does not match its file format")
     storage_dir = Path(os.getenv("PRIVATE_UPLOAD_DIR", str(Path(__file__).parent.parent / "private_uploads"))).resolve()
@@ -693,6 +966,7 @@ def upload_profile_photo(
     previous_photo = user.profile_photo_path
     user.profile_photo_path = str(destination)
     user.profile_photo_updated_at = utc_now()
+    audit(db, "profile.photo_upload", actor_id=user.id, target_type="user", target_id=user.id, request=request)
     try:
         db.commit()
     except IntegrityError as error:
@@ -713,7 +987,11 @@ def get_profile_photo(user: User = Depends(current_user)):
     if private_dir not in document.parents or not document.is_file():
         raise HTTPException(status_code=404, detail="Profile photo not found")
     media_type = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(document.suffix, "application/octet-stream")
-    return FileResponse(document, media_type=media_type)
+    return FileResponse(
+        document,
+        media_type=media_type,
+        headers={"Cache-Control": "private, no-store", "Content-Security-Policy": "default-src 'none'; sandbox"},
+    )
 
 
 @app.delete("/api/profile/photo")
@@ -729,7 +1007,7 @@ def delete_profile_photo(user: User = Depends(current_user), db: Session = Depen
 
 
 @app.put("/api/profile/vehicle")
-def update_vehicle(data: VehicleRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def update_vehicle(data: VehicleRequest, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not user.phone_verified:
         raise HTTPException(status_code=403, detail="Verify your phone number before registering a vehicle")
     capacities = {"two_wheeler": {2}, "four_wheeler": {4, 6, 7}}
@@ -802,6 +1080,7 @@ def update_vehicle(data: VehicleRequest, user: User = Depends(current_user), db:
         user.role = "driver"
     if new_vehicle:
         notify(db, user.id, "driver", "Driver profile started", f"Your {make or 'vehicle'} {data.model} is saved. Upload your driving licence so an administrator can review it.")
+    audit(db, "vehicle.save", actor_id=user.id, target_type="vehicle", target_id=vehicle.id, detail={"vehicle_type": data.vehicle_type}, request=request)
     try:
         db.commit()
     except IntegrityError as error:
@@ -824,6 +1103,7 @@ def update_vehicle(data: VehicleRequest, user: User = Depends(current_user), db:
 
 @app.post("/api/profile/vehicle/license")
 def upload_driver_license(
+    request: Request,
     file: UploadFile = File(...),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
@@ -844,8 +1124,14 @@ def upload_driver_license(
     extension, signature = allowed[file.content_type]
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Driving licence file must be 5 MB or smaller")
-    if not content.startswith(signature):
+    if len(content) < 12 or not content.startswith(signature):
         raise HTTPException(status_code=415, detail="The uploaded file does not match its declared format")
+    if extension == ".pdf" and b"%%EOF" not in content[-2048:]:
+        raise HTTPException(status_code=415, detail="The uploaded PDF is damaged or incomplete")
+    if extension == ".jpg" and not content.endswith(b"\xff\xd9"):
+        raise HTTPException(status_code=415, detail="The uploaded JPEG is damaged or incomplete")
+    if extension == ".png" and b"IHDR" not in content[:32]:
+        raise HTTPException(status_code=415, detail="The uploaded PNG is damaged or incomplete")
     document_hash = hashlib.sha256(content).hexdigest()
     duplicate_document = db.scalar(select(Vehicle).where(
         Vehicle.license_document_sha256 == document_hash,
@@ -866,6 +1152,7 @@ def upload_driver_license(
     vehicle.license_uploaded_at = utc_now()
     vehicle.license_reviewed_at = None
     notify(db, user.id, "licence", "Driving licence submitted", "An administrator will review your licence. We will notify you when it is approved.")
+    audit(db, "licence.upload", actor_id=user.id, target_type="vehicle", target_id=vehicle.id, request=request)
     try:
         db.commit()
     except IntegrityError as error:
@@ -887,13 +1174,15 @@ def workplaces(db: Session = Depends(get_db)):
 
 
 @app.post("/api/verification")
-def submit_verification(data: VerificationRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def submit_verification(data: VerificationRequest, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     pending = db.scalar(select(Verification).where(Verification.user_id == user.id, Verification.status == "pending"))
     if pending:
         raise HTTPException(status_code=409, detail="A verification request is already pending")
     work_email = data.evidence.lower() if data.method == "workplace_email" and "@" in data.evidence else None
     verification = Verification(user_id=user.id, method=data.method, evidence=data.evidence, work_email=work_email)
     db.add(verification)
+    db.flush()
+    audit(db, "verification.submit", actor_id=user.id, target_type="verification", target_id=verification.id, request=request)
     db.commit()
     db.refresh(verification)
     return {"id": verification.id, "status": verification.status}
@@ -995,17 +1284,63 @@ def admin_license_payload(row: Vehicle, db: Session) -> dict:
     }
 
 
+def like_pattern(value: str) -> str:
+    escaped = value.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 @app.get("/api/admin/verifications")
-def pending_verifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def pending_verifications(
+    q: str = Query("", max_length=120),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     require_admin(user)
-    rows = db.scalars(select(Verification).where(Verification.status == "pending").order_by(Verification.id.desc())).all()
+    query = (
+        select(Verification)
+        .join(User, User.id == Verification.user_id)
+        .outerjoin(CommuterProfile, CommuterProfile.user_id == Verification.user_id)
+        .where(Verification.status == "pending")
+    )
+    if q.strip():
+        pattern = like_pattern(q)
+        query = query.where(or_(
+            func.lower(User.name).like(pattern, escape="\\"),
+            func.lower(User.email).like(pattern, escape="\\"),
+            func.lower(func.coalesce(Verification.work_email, "")).like(pattern, escape="\\"),
+            func.lower(func.coalesce(CommuterProfile.company, "")).like(pattern, escape="\\"),
+        ))
+    rows = db.scalars(query.order_by(Verification.id.desc()).limit(limit).offset(offset)).all()
     return [admin_verification_payload(row, db) for row in rows]
 
 
 @app.get("/api/admin/licenses")
-def pending_licenses(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def pending_licenses(
+    q: str = Query("", max_length=120),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     require_admin(user)
-    rows = db.scalars(select(Vehicle).where(Vehicle.license_status == "pending").order_by(Vehicle.id.desc())).all()
+    query = (
+        select(Vehicle)
+        .join(User, User.id == Vehicle.owner_id)
+        .outerjoin(CommuterProfile, CommuterProfile.user_id == Vehicle.owner_id)
+        .where(Vehicle.license_status == "pending")
+    )
+    if q.strip():
+        pattern = like_pattern(q)
+        query = query.where(or_(
+            func.lower(User.name).like(pattern, escape="\\"),
+            func.lower(func.coalesce(Vehicle.registration_number, "")).like(pattern, escape="\\"),
+            func.lower(func.coalesce(Vehicle.make, "")).like(pattern, escape="\\"),
+            func.lower(func.coalesce(Vehicle.model, "")).like(pattern, escape="\\"),
+            func.lower(func.coalesce(CommuterProfile.company, "")).like(pattern, escape="\\"),
+        ))
+    rows = db.scalars(query.order_by(Vehicle.id.desc()).limit(limit).offset(offset)).all()
     return [admin_license_payload(row, db) for row in rows]
 
 
@@ -1024,11 +1359,17 @@ def admin_overview(user: User = Depends(current_user), db: Session = Depends(get
         profile.user_id: profile.company
         for profile in db.scalars(select(CommuterProfile).where(CommuterProfile.user_id.in_(recent_ids)))
     } if recent_ids else {}
+    verified_percent = 0
+    total_users_count = db.scalar(select(func.count()).select_from(User)) or 0
+    verified_users_count = db.scalar(select(func.count()).select_from(User).where(User.is_verified.is_(True))) or 0
+    if total_users_count:
+        verified_percent = round(verified_users_count * 100 / total_users_count)
     return {
         "stats": {
             "pending_verifications": len(pending_verification_rows),
             "pending_licenses": len(pending_license_rows),
             "pending_approvals": len(pending_verification_rows) + len(pending_license_rows),
+            "verified_percent": verified_percent,
             "total_users": db.scalar(select(func.count()).select_from(User)) or 0,
             "verified_users": db.scalar(select(func.count()).select_from(User).where(User.is_verified.is_(True))) or 0,
             "total_drivers": db.scalar(select(func.count()).select_from(User).where(User.role == "driver")) or 0,
@@ -1049,9 +1390,75 @@ def admin_overview(user: User = Depends(current_user), db: Session = Depends(get
     }
 
 
-@app.get("/api/admin/licenses/{vehicle_id}/document")
-def view_license(vehicle_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+@app.get("/api/admin/users")
+def admin_users(
+    q: str = Query("", max_length=120),
+    role: str = Query("", max_length=30),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     require_admin(user)
+    query = select(User)
+    count_query = select(func.count()).select_from(User)
+    conditions = []
+    if q.strip():
+        pattern = like_pattern(q)
+        conditions.append(or_(
+            func.lower(User.name).like(pattern, escape="\\"),
+            func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\"),
+            func.lower(func.coalesce(User.phone, "")).like(pattern, escape="\\"),
+        ))
+    if role.strip() in {"commuter", "driver", "admin"}:
+        conditions.append(User.role == role.strip())
+    for condition in conditions:
+        query = query.where(condition)
+        count_query = count_query.where(condition)
+    rows = db.scalars(query.order_by(User.id.desc()).limit(limit).offset(offset)).all()
+    ids = [row.id for row in rows]
+    profiles = {
+        profile.user_id: profile.company
+        for profile in db.scalars(select(CommuterProfile).where(CommuterProfile.user_id.in_(ids)))
+    } if ids else {}
+    return {
+        "total": db.scalar(count_query) or 0,
+        "items": [{
+            "id": row.id,
+            "name": row.name,
+            "email": row.email,
+            "phone": row.phone,
+            "role": row.role,
+            "company": profiles.get(row.id),
+            "is_verified": row.is_verified,
+            "status": row.status,
+        } for row in rows],
+    }
+
+
+@app.get("/api/admin/audit-logs")
+def admin_audit_logs(
+    action: str = Query("", max_length=80),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    require_admin(user)
+    query = select(AuditLog)
+    count_query = select(func.count()).select_from(AuditLog)
+    if action.strip():
+        query = query.where(AuditLog.action.like(like_pattern(action), escape="\\"))
+        count_query = count_query.where(AuditLog.action.like(like_pattern(action), escape="\\"))
+    rows = db.scalars(query.order_by(AuditLog.id.desc()).limit(limit).offset(offset)).all()
+    return {"total": db.scalar(count_query) or 0, "items": [audit_payload(row) for row in rows]}
+
+
+@app.get("/api/admin/licenses/{vehicle_id}/document")
+def view_license(vehicle_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_admin(user)
+    audit(db, "admin.license_view", actor_id=user.id, target_type="vehicle", target_id=vehicle_id, request=request)
+    db.commit()
     vehicle = db.get(Vehicle, vehicle_id)
     if not vehicle or not vehicle.license_path:
         raise HTTPException(status_code=404, detail="Driving licence document not found")
@@ -1065,6 +1472,7 @@ def view_license(vehicle_id: int, user: User = Depends(current_user), db: Sessio
         media_type=media_type,
         filename=vehicle.license_file_name or document.name,
         content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store", "Content-Security-Policy": "default-src 'none'; sandbox"},
     )
 
 
@@ -1072,6 +1480,7 @@ def view_license(vehicle_id: int, user: User = Depends(current_user), db: Sessio
 def license_decision(
     vehicle_id: int,
     approved: bool,
+    request: Request,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -1089,12 +1498,13 @@ def license_decision(
         "Your driving licence is approved. You can publish rides now." if approved
         else "Your driving licence was rejected. Open Profile and upload a clear document to try again.",
     )
+    audit(db, "admin.license_decision", actor_id=user.id, target_type="vehicle", target_id=vehicle.id, detail={"approved": approved}, request=request)
     db.commit()
     return {"vehicle_id": vehicle.id, "status": vehicle.license_status}
 
 
 @app.post("/api/admin/verifications/{verification_id}/decision")
-def verification_decision(verification_id: int, approved: bool, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def verification_decision(verification_id: int, approved: bool, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     require_admin(user)
     row = db.get(Verification, verification_id)
     if not row:
@@ -1111,12 +1521,13 @@ def verification_decision(verification_id: int, approved: bool, user: User = Dep
         "Your workplace is verified. You can book and offer rides now." if approved
         else "Your workplace verification was rejected. Check your company and work email in Profile.",
     )
+    audit(db, "admin.verification_decision", actor_id=user.id, target_type="verification", target_id=row.id, detail={"approved": approved}, request=request)
     db.commit()
     return {"id": row.id, "status": row.status}
 
 
 @app.post("/api/rides")
-def create_ride(data: RideRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def create_ride(data: RideRequest, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if data.origin.casefold() == data.destination.casefold():
         raise HTTPException(status_code=422, detail="Choose different pickup and destination places")
     departure_time = india_local_datetime(data.departure_time)
@@ -1183,7 +1594,13 @@ def create_ride(data: RideRequest, user: User = Depends(current_user), db: Sessi
         db, user.id, "ride", "Ride published",
         f"{data.origin} → {data.destination} · {departure_time.strftime('%d %b, %I:%M %p')}{schedule_note}",
     )
-    db.commit()
+    audit(db, "ride.publish", actor_id=user.id, target_type="ride", target_id=ride.id, detail={"count": len(rides_created)}, request=request)
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Ride publish failed for driver %s", user.id)
+        raise HTTPException(status_code=500, detail="Could not publish this ride. Please try again.")
     for item in rides_created:
         db.refresh(item)
     return [ride_payload(item, db, user, vehicle.vehicle_type) for item in rides_created]
@@ -1209,7 +1626,15 @@ def session(user: User | None = Depends(bearer_optional)):
 
 
 @app.get("/api/rides")
-def search_rides(origin: str = "", destination: str = "", departure_time: str = "", user: User | None = Depends(bearer_optional), db: Session = Depends(get_db)):
+def search_rides(
+    origin: str = "",
+    destination: str = "",
+    departure_time: str = "",
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: User | None = Depends(bearer_optional),
+    db: Session = Depends(get_db),
+):
     now_ist = datetime.now(INDIA_TZ).replace(tzinfo=None)
     query = select(Ride).options(
         selectinload(Ride.driver),
@@ -1230,7 +1655,7 @@ def search_rides(origin: str = "", destination: str = "", departure_time: str = 
             Ride.departure_time >= target - timedelta(minutes=30),
             Ride.departure_time <= target + timedelta(minutes=30),
         )
-    rides = db.scalars(query.order_by(Ride.departure_time).limit(100)).all()
+    rides = db.scalars(query.order_by(Ride.departure_time).offset(offset).limit(limit)).all()
     vehicle_types = {
         vehicle.owner_id: vehicle.vehicle_type
         for vehicle in db.scalars(select(Vehicle).where(Vehicle.owner_id.in_({ride.driver_id for ride in rides})))
@@ -1248,7 +1673,7 @@ def ride_detail(ride_id: int, user: User | None = Depends(bearer_optional), db: 
 
 
 @app.post("/api/rides/{ride_id}/book")
-def request_booking(ride_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def request_booking(ride_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     require_verified(user)
     ride = db.scalar(select(Ride).where(Ride.id == ride_id).with_for_update())
     if not ride or ride.status != "scheduled":
@@ -1281,6 +1706,7 @@ def request_booking(ride_id: int, user: User = Depends(current_user), db: Sessio
             f"{user.name} requested a seat on {ride.origin} → {ride.destination} · "
             f"{ride.departure_time.strftime('%d %b, %I:%M %p')}. Review it in My rides.", booking.id,
         )
+        audit(db, "booking.request", actor_id=user.id, target_type="booking", target_id=booking.id, detail={"ride_id": ride.id}, request=request)
         db.commit()
     except IntegrityError as error:
         db.rollback()
@@ -1290,7 +1716,7 @@ def request_booking(ride_id: int, user: User = Depends(current_user), db: Sessio
 
 
 @app.post("/api/bookings/{booking_id}/decision")
-def booking_decision(booking_id: int, accepted: bool, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def booking_decision(booking_id: int, accepted: bool, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     booking = db.get(Booking, booking_id)
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
@@ -1350,12 +1776,18 @@ def booking_decision(booking_id: int, accepted: bool, user: User = Depends(curre
             f"Your request for {ride.origin} → {ride.destination} was not accepted. Search for another ride.",
             booking.id,
         )
-    db.commit()
+    audit(db, "booking.decision", actor_id=user.id, target_type="booking", target_id=booking.id, detail={"accepted": accepted}, request=request)
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Booking decision failed for booking %s", booking_id)
+        raise HTTPException(status_code=500, detail="Could not update this booking. Please try again.")
     return {"id": booking.id, "status": booking_status}
 
 
 @app.post("/api/bookings/{booking_id}/cancel")
-def cancel_booking(booking_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def cancel_booking(booking_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     booking = db.get(Booking, booking_id)
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
@@ -1387,12 +1819,13 @@ def cancel_booking(booking_id: int, user: User = Depends(current_user), db: Sess
         db, other_id, "cancelled", "Booking cancelled",
         f"{user.name} cancelled the booking for {ride.origin} → {ride.destination}.", booking.id,
     )
+    audit(db, "booking.cancel", actor_id=user.id, target_type="booking", target_id=booking.id, request=request)
     db.commit()
     return {"id": booking.id, "status": "cancelled"}
 
 
 @app.post("/api/rides/{ride_id}/cancel")
-def cancel_ride(ride_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def cancel_ride(ride_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     ride = db.scalar(select(Ride).where(Ride.id == ride_id).with_for_update())
     if not ride:
         raise HTTPException(status_code=404, detail="Ride not found")
@@ -1415,6 +1848,7 @@ def cancel_ride(ride_id: int, user: User = Depends(current_user), db: Session = 
             f"{user.name} cancelled the ride {ride.origin} → {ride.destination} on "
             f"{ride.departure_time.strftime('%d %b, %I:%M %p')}.", item.id,
         )
+    audit(db, "ride.cancel", actor_id=user.id, target_type="ride", target_id=ride.id, detail={"bookings": len(active_bookings)}, request=request)
     db.commit()
     return {"id": ride.id, "status": ride.status}
 
@@ -1439,16 +1873,34 @@ def message_payload(message: ChatMessage, viewer_id: int) -> dict:
 
 
 @app.get("/api/bookings/{booking_id}/messages")
-def booking_messages(booking_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def booking_messages(
+    booking_id: int,
+    after_id: int | None = Query(None, ge=0),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     booking = db.get(Booking, booking_id)
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
     ride = chat_context(booking, user, db)
     other_id = ride.driver_id if booking.passenger_id == user.id else booking.passenger_id
     other = db.get(User, other_id)
-    messages = db.scalars(
-        select(ChatMessage).where(ChatMessage.booking_id == booking.id).order_by(ChatMessage.id)
-    ).all()
+    base = select(ChatMessage).where(ChatMessage.booking_id == booking.id)
+    total = db.scalar(
+        select(func.count()).select_from(ChatMessage).where(ChatMessage.booking_id == booking.id)
+    ) or 0
+    if after_id is not None:
+        # Incremental poll: only messages newer than the last known message.
+        rows = db.scalars(base.where(ChatMessage.id > after_id).order_by(ChatMessage.id).limit(limit + 1)).all()
+        has_more = len(rows) > limit
+        messages = rows[:limit]
+    else:
+        # Newest page of history, returned in chronological order.
+        rows = db.scalars(base.order_by(ChatMessage.id.desc()).offset(offset).limit(limit + 1)).all()
+        has_more = len(rows) > limit
+        messages = list(reversed(rows[:limit]))
     return {
         "booking_id": booking.id,
         "status": booking.status,
@@ -1461,6 +1913,8 @@ def booking_messages(booking_id: int, user: User = Depends(current_user), db: Se
             "price_type": ride.price_type or "free",
             "price_per_seat": ride.price_per_seat,
         },
+        "total": total,
+        "has_more": has_more,
         "messages": [message_payload(message, user.id) for message in messages],
     }
 
@@ -1489,16 +1943,28 @@ def send_booking_message(
 
 
 @app.get("/api/notifications")
-def notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def notifications(
+    limit: int = Query(30, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     rows = db.scalars(
-        select(Notification).where(Notification.user_id == user.id).order_by(Notification.id.desc()).limit(30)
+        select(Notification)
+        .where(Notification.user_id == user.id)
+        .order_by(Notification.id.desc())
+        .limit(limit)
+        .offset(offset)
     ).all()
+    total = db.scalar(
+        select(func.count()).select_from(Notification).where(Notification.user_id == user.id)
+    ) or 0
     unread = db.scalar(
         select(func.count()).select_from(Notification).where(
             Notification.user_id == user.id, Notification.is_read.is_(False)
         )
     ) or 0
-    return {"unread_count": unread, "items": [notification_payload(row) for row in rows]}
+    return {"unread_count": unread, "total": total, "items": [notification_payload(row) for row in rows]}
 
 
 @app.post("/api/notifications/{notification_id}/read")
@@ -1525,13 +1991,23 @@ def read_all_notifications(user: User = Depends(current_user), db: Session = Dep
 
 
 @app.get("/api/dashboard")
-def dashboard(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def dashboard(
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    offered_query = select(Ride).where(Ride.driver_id == user.id)
     offered = db.scalars(
-        select(Ride)
-        .where(Ride.driver_id == user.id)
+        offered_query
         .options(selectinload(Ride.driver), selectinload(Ride.bookings))
         .order_by(Ride.departure_time.desc())
+        .limit(limit)
+        .offset(offset)
     ).all()
+    offered_total = db.scalar(select(func.count()).select_from(Ride).where(Ride.driver_id == user.id)) or 0
+    # Use every offered ride id (not only the current page) to find incoming bookings.
+    offered_ids = db.scalars(select(Ride.id).where(Ride.driver_id == user.id)).all()
     bookings_with_ride = (
         selectinload(Booking.ride).selectinload(Ride.driver),
         selectinload(Booking.ride).selectinload(Ride.bookings),
@@ -1541,15 +2017,30 @@ def dashboard(user: User = Depends(current_user), db: Session = Depends(get_db))
         .where(Booking.passenger_id == user.id)
         .options(*bookings_with_ride)
         .order_by(Booking.id.desc())
+        .limit(limit)
+        .offset(offset)
     ).all()
-    offered_ids = [ride.id for ride in offered]
+    passenger_total = db.scalar(
+        select(func.count()).select_from(Booking).where(Booking.passenger_id == user.id)
+    ) or 0
+    incoming_query = select(Booking).where(Booking.ride_id.in_(offered_ids))
     incoming = db.scalars(
-        select(Booking)
-        .where(Booking.ride_id.in_(offered_ids))
+        incoming_query
         .options(selectinload(Booking.passenger), *bookings_with_ride)
         .order_by(Booking.id.desc())
+        .limit(limit)
+        .offset(offset)
     ).all() if offered_ids else []
+    incoming_total = (
+        db.scalar(select(func.count()).select_from(Booking).where(Booking.ride_id.in_(offered_ids))) or 0
+        if offered_ids else 0
+    )
     return {
+        "totals": {
+            "offered_rides": offered_total,
+            "bookings": passenger_total,
+            "incoming_bookings": incoming_total,
+        },
         "offered_rides": [ride_payload(ride, db, user) for ride in offered],
         "bookings": [{
             "id": item.id,

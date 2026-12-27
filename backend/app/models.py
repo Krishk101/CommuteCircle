@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
@@ -29,6 +29,40 @@ class User(Base):
     bookings: Mapped[list["Booking"]] = relationship(back_populates="passenger")
 
 
+class UserSession(Base):
+    """Server-side record for each issued bearer/cookie token, so it can be revoked."""
+    __tablename__ = "user_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    jti: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class LoginAttempt(Base):
+    """Failed sign-in counter and lockout window, keyed by a hashed identifier/IP pair."""
+    __tablename__ = "login_attempts"
+    key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String(80), index=True)
+    target_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
+    __table_args__ = (Index("ix_audit_logs_action_created", "action", "created_at"),)
+
+
 class CommuterProfile(Base):
     __tablename__ = "commuter_profiles"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -53,10 +87,11 @@ class Verification(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     method: Mapped[str] = mapped_column(String(50))
-    status: Mapped[str] = mapped_column(String(30), default="pending")
+    status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
     work_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    __table_args__ = (Index("ix_verifications_status_id", "status", "id"),)
 
 
 class Vehicle(Base):
@@ -74,7 +109,7 @@ class Vehicle(Base):
     license_expiry: Mapped[str | None] = mapped_column(String(20), nullable=True)
     license_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     license_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    license_status: Mapped[str] = mapped_column(String(30), default="not_submitted")
+    license_status: Mapped[str] = mapped_column(String(30), default="not_submitted", index=True)
     license_uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     license_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     owner: Mapped["User"] = relationship(back_populates="vehicle")
@@ -113,6 +148,13 @@ class Ride(Base):
     price_per_seat: Mapped[int | None] = mapped_column(Integer, nullable=True)
     driver: Mapped["User"] = relationship(back_populates="rides")
     bookings: Mapped[list["Booking"]] = relationship(back_populates="ride")
+    __table_args__ = (
+        CheckConstraint("available_seats >= 0", name="ck_rides_available_seats_nonnegative"),
+        CheckConstraint("available_seats <= total_seats", name="ck_rides_available_within_total"),
+        CheckConstraint("total_seats >= 1", name="ck_rides_total_seats_positive"),
+        Index("ix_rides_driver_departure", "driver_id", "departure_time"),
+        Index("ix_rides_status_departure", "status", "departure_time"),
+    )
 
 
 class RecurrenceRule(Base):
@@ -132,6 +174,10 @@ class Booking(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     ride: Mapped["Ride"] = relationship(back_populates="bookings")
     passenger: Mapped["User"] = relationship(back_populates="bookings")
+    __table_args__ = (
+        Index("ix_bookings_ride_status", "ride_id", "status"),
+        Index("ix_bookings_passenger_created", "passenger_id", "created_at"),
+    )
 
 
 class ChatMessage(Base):
@@ -143,6 +189,7 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     booking: Mapped["Booking"] = relationship()
     sender: Mapped["User"] = relationship()
+    __table_args__ = (Index("ix_chat_messages_booking_message", "booking_id", "id"),)
 
 
 class Notification(Base):
@@ -155,3 +202,4 @@ class Notification(Base):
     booking_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    __table_args__ = (Index("ix_notifications_user_read_message", "user_id", "is_read", "id"),)

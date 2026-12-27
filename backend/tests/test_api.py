@@ -1,8 +1,13 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, text, update
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from backend.app import database as app_database
@@ -26,6 +31,8 @@ def override_db():
 
 app.dependency_overrides[get_db] = override_db
 client = TestClient(app)
+# Browser requests from the allowed frontend origin include this header.
+client.headers.update({"Origin": "http://localhost:5173"})
 
 
 @pytest.fixture(autouse=True)
@@ -179,7 +186,7 @@ def test_vehicle_capacity_and_private_license_review(tmp_path, monkeypatch):
     upload = client.post(
         "/api/profile/vehicle/license",
         headers=headers,
-        files={"file": ("licence.pdf", b"%PDF-1.4 test document", "application/pdf")},
+        files={"file": ("licence.pdf", b"%PDF-1.4 test document\n%%EOF", "application/pdf")},
     )
     assert upload.status_code == 200
     assert upload.json()["status"] == "pending"
@@ -192,7 +199,7 @@ def test_vehicle_capacity_and_private_license_review(tmp_path, monkeypatch):
     duplicate_document = client.post(
         "/api/profile/vehicle/license",
         headers=other_headers,
-        files={"file": ("another-licence.pdf", b"%PDF-1.4 test document", "application/pdf")},
+        files={"file": ("another-licence.pdf", b"%PDF-1.4 test document\n%%EOF", "application/pdf")},
     )
     assert duplicate_document.status_code == 409
 
@@ -286,7 +293,9 @@ def test_vehicle_capacity_and_private_license_review(tmp_path, monkeypatch):
 
 def test_health():
     response = client.get("/api/health")
-    assert response.json() == {"status": "ok"}
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert response.json()["database"] == "ok"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["cache-control"] == "no-store"
     assert client.get("/api/auth/session").json() == {"user": None}
@@ -412,7 +421,7 @@ def test_regressions_roles_past_rides_recurrence_and_decisions():
 
     upload = client.post(
         "/api/profile/vehicle/license", headers=headers,
-        files={"file": ("licence.pdf", b"%PDF-1.4 test document", "application/pdf")},
+        files={"file": ("licence.pdf", b"%PDF-1.4 test document\n%%EOF", "application/pdf")},
     )
     assert upload.status_code == 200
     license_id = client.get("/api/admin/licenses", headers=headers).json()[0]["id"]
@@ -523,7 +532,7 @@ def test_workplace_email_driver_catalog_photo_and_admin_overview(tmp_path, monke
 
     assert client.get("/api/profile/photo", headers=headers).status_code == 404
     photo = client.post("/api/profile/photo", headers=headers, files={
-        "file": ("me.png", b"\x89PNG\r\n\x1a\nprofile-photo", "image/png"),
+        "file": ("me.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRprofile-photo", "image/png"),
     })
     assert photo.status_code == 200
     photo_url = photo.json()["user"]["photo_url"]
@@ -539,7 +548,7 @@ def test_workplace_email_driver_catalog_photo_and_admin_overview(tmp_path, monke
 
     upload = client.post(
         "/api/profile/vehicle/license", headers=headers,
-        files={"file": ("licence.pdf", b"%PDF-1.4 test document", "application/pdf")},
+        files={"file": ("licence.pdf", b"%PDF-1.4 test document\n%%EOF", "application/pdf")},
     )
     assert upload.status_code == 200
     other = register("Pending User", "9876543222")
@@ -583,7 +592,7 @@ def test_ride_pricing_booking_chat_and_custom_company_review(tmp_path, monkeypat
     })
     assert vehicle.status_code == 200
     assert client.post("/api/profile/vehicle/license", headers=headers, files={
-        "file": ("licence.pdf", b"%PDF-1.4 chat driver licence", "application/pdf"),
+        "file": ("licence.pdf", b"%PDF-1.4 chat driver licence\n%%EOF", "application/pdf"),
     }).status_code == 200
     with TestingSessionLocal() as db:
         admin = db.scalar(select(User).where(User.phone == "+919876543230"))
@@ -657,6 +666,27 @@ def test_ride_pricing_booking_chat_and_custom_company_review(tmp_path, monkeypat
     })
     assert reply.status_code == 200
 
+    # Chat history pagination and incremental polling.
+    latest_page = client.get(f"/api/bookings/{booking_id}/messages", params={"limit": 1}, headers=headers)
+    assert latest_page.status_code == 200
+    assert len(latest_page.json()["messages"]) == 1
+    assert latest_page.json()["messages"][0]["body"].startswith("Yes")
+    assert latest_page.json()["total"] == 2 and latest_page.json()["has_more"] is True
+    older_page = client.get(
+        f"/api/bookings/{booking_id}/messages", params={"limit": 1, "offset": 1}, headers=headers
+    ).json()
+    assert older_page["messages"][0]["body"].startswith("Can we meet")
+    assert older_page["has_more"] is False
+    older_id = older_page["messages"][0]["id"]
+    latest_id = latest_page.json()["messages"][0]["id"]
+    assert client.get(
+        f"/api/bookings/{booking_id}/messages", params={"after_id": latest_id}, headers=headers
+    ).json()["messages"] == []
+    increment = client.get(
+        f"/api/bookings/{booking_id}/messages", params={"after_id": older_id}, headers=headers
+    ).json()
+    assert [item["id"] for item in increment["messages"]] == [latest_id]
+
     outsider = register("Chat Outsider", "9876543232", company="HCLTech")
     outsider_headers = {"Authorization": f"Bearer {outsider['access_token']}"}
     assert client.get(f"/api/bookings/{booking_id}/messages", headers=outsider_headers).status_code == 403
@@ -668,6 +698,12 @@ def test_ride_pricing_booking_chat_and_custom_company_review(tmp_path, monkeypat
     passenger_notes = client.get("/api/notifications", headers=passenger_headers).json()
     assert passenger_notes["items"][0]["title"] == "New message from Chat Driver"
     assert passenger_notes["unread_count"] >= 1
+    assert passenger_notes["total"] >= len(passenger_notes["items"])
+    paged_notes = client.get(
+        "/api/notifications", params={"limit": 1, "offset": 1}, headers=passenger_headers
+    ).json()
+    assert len(paged_notes["items"]) == 1
+    assert paged_notes["items"][0]["id"] != passenger_notes["items"][0]["id"]
 
     assert client.post(f"/api/bookings/{booking_id}/decision?accepted=true", headers=headers).status_code == 200
     accepted_note = client.get("/api/notifications", headers=passenger_headers).json()["items"][0]
@@ -678,12 +714,228 @@ def test_ride_pricing_booking_chat_and_custom_company_review(tmp_path, monkeypat
     assert client.get(f"/api/bookings/{booking_id}/messages", headers=headers).json()["other_phone"] == "+919876543231"
     passenger_dashboard = client.get("/api/dashboard", headers=passenger_headers).json()
     assert passenger_dashboard["bookings"][0]["driver_phone"] == "+919876543230"
+    assert passenger_dashboard["totals"]["bookings"] >= 1
+    limited_dashboard = client.get("/api/dashboard", params={"limit": 1, "offset": 0}, headers=passenger_headers)
+    assert limited_dashboard.status_code == 200 and len(limited_dashboard.json()["bookings"]) == 1
     driver_dashboard = client.get("/api/dashboard", headers=headers).json()
     incoming = next(item for item in driver_dashboard["incoming_bookings"] if item["id"] == booking_id)
     assert incoming["passenger_phone"] == "+919876543231"
+    assert driver_dashboard["totals"]["offered_rides"] >= 1
+    assert driver_dashboard["totals"]["incoming_bookings"] >= 1
     assert client.post("/api/notifications/read-all", headers=passenger_headers).status_code == 200
     assert client.get("/api/notifications", headers=passenger_headers).json()["unread_count"] == 0
     assert client.post("/api/notifications/999999/read", headers=passenger_headers).status_code == 404
     assert client.post(f"/api/bookings/{booking_id}/cancel", headers=passenger_headers).status_code == 200
     assert client.get("/api/notifications", headers=headers).json()["items"][0]["title"] == "Booking cancelled"
     assert client.post(f"/api/bookings/{booking_id}/messages", headers=passenger_headers, json={"body": "Still there?"}).status_code == 409
+
+
+def test_password_hashing_uses_argon2id_and_upgrades_legacy_hashes():
+    from passlib.context import CryptContext
+
+    account = register("Hash User", "9876543280")
+    with TestingSessionLocal() as db:
+        user = db.scalar(select(User).where(User.phone == "+919876543280"))
+        assert user.password_hash.startswith("$argon2id$")
+        user.password_hash = CryptContext(schemes=["pbkdf2_sha256"]).hash("Password123!")
+        db.commit()
+    assert account["user"]["id"]
+    legacy_login = client.post("/api/auth/login", json={"identifier": "+919876543280", "password": "Password123!"})
+    assert legacy_login.status_code == 200
+    with TestingSessionLocal() as db:
+        user = db.scalar(select(User).where(User.phone == "+919876543280"))
+        assert user.password_hash.startswith("$argon2id$")
+    assert client.post("/api/auth/login", json={"identifier": "+919876543280", "password": "WrongPass1!"}).status_code == 401
+
+
+def test_login_rate_limit_locks_after_repeated_failures():
+    register("Lock User", "9876543281")
+    for _ in range(5):
+        failed = client.post("/api/auth/login", json={"identifier": "+919876543281", "password": "WrongPass1!"})
+        assert failed.status_code == 401
+    locked = client.post("/api/auth/login", json={"identifier": "+919876543281", "password": "Password123!"})
+    assert locked.status_code == 429
+    assert int(locked.headers["retry-after"]) > 0
+    with TestingSessionLocal() as db:
+        from backend.app.models import LoginAttempt
+        rows = db.scalars(select(LoginAttempt)).all()
+        assert any(row.locked_until is not None for row in rows)
+
+
+def test_logout_revokes_session_token():
+    account = register("Logout User", "9876543282")
+    token = account["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+    assert client.post("/api/auth/logout", headers=headers).status_code == 200
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    fresh = client.post("/api/auth/login", json={"identifier": "+919876543282", "password": "Password123!"})
+    assert fresh.status_code == 200
+    new_token = fresh.cookies.get("commutecircle_session")
+    assert new_token and new_token != token
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_token}"}).status_code == 200
+
+
+def test_cookie_unsafe_requests_require_origin_or_custom_header():
+    account = register("Csrf User", "9876543283")
+    token = account["access_token"]
+    csrf_client = TestClient(app)
+    csrf_client.cookies.set("commutecircle_session", token)
+    no_marker = csrf_client.put("/api/profile", json={"workplace_name": "Office"})
+    assert no_marker.status_code == 403
+    with_header = csrf_client.put(
+        "/api/profile", json={"workplace_name": "Office"}, headers={"X-Requested-With": "XMLHttpRequest"}
+    )
+    assert with_header.status_code == 200
+    with_referer = csrf_client.put(
+        "/api/profile", json={"workplace_name": "Office"}, headers={"Referer": "http://localhost:5173/profile"}
+    )
+    assert with_referer.status_code == 200
+    bad_referer = csrf_client.put(
+        "/api/profile", json={"workplace_name": "Office"}, headers={"Referer": "https://attacker.example/page"}
+    )
+    assert bad_referer.status_code == 403
+    bad_logout = csrf_client.post("/api/auth/logout", headers={"Origin": "https://attacker.example"})
+    assert bad_logout.status_code == 403
+
+
+def test_upload_signature_checks_reject_fake_or_damaged_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("PRIVATE_UPLOAD_DIR", str(tmp_path))
+    account = register("Upload User", "9876543284")
+    headers = {"Authorization": f"Bearer {account['access_token']}"}
+    fake_png = client.post("/api/profile/photo", headers=headers, files={
+        "file": ("fake.png", b"\x89PNG\r\n\x1a\nnot-a-real-png", "image/png"),
+    })
+    assert fake_png.status_code == 415
+    fake_jpeg = client.post("/api/profile/photo", headers=headers, files={
+        "file": ("fake.jpg", b"\xff\xd8\xffnot-a-real-jpeg", "image/jpeg"),
+    })
+    assert fake_jpeg.status_code == 415
+    vehicle = client.put("/api/profile/vehicle", headers=headers, json={
+        "make": "Honda", "model": "Activa 6G", "registration_number": "DL 09 XY 4321",
+        "license_number": "DL1420110099999", "license_expiry": "2032-12-31",
+        "vehicle_type": "two_wheeler", "capacity": 2,
+    })
+    assert vehicle.status_code == 200
+    damaged_pdf = client.post("/api/profile/vehicle/license", headers=headers, files={
+        "file": ("licence.pdf", b"%PDF-1.4 no end marker here", "application/pdf"),
+    })
+    assert damaged_pdf.status_code == 415
+    valid_pdf = client.post("/api/profile/vehicle/license", headers=headers, files={
+        "file": ("licence.pdf", b"%PDF-1.4 complete document\n%%EOF", "application/pdf"),
+    })
+    assert valid_pdf.status_code == 200
+
+
+def test_seat_overbooking_audit_logs_and_admin_search():
+    driver = register("Seat Driver", "9876543285")
+    driver_headers = {"Authorization": f"Bearer {driver['access_token']}"}
+    with TestingSessionLocal() as db:
+        account = db.scalar(select(User).where(User.phone == "+919876543285"))
+        account.role = "admin"
+        account.is_verified = True
+        db.commit()
+    assert client.put("/api/profile/vehicle", headers=driver_headers, json={
+        "make": "Maruti Suzuki", "model": "Swift", "registration_number": "DL 09 XY 5555",
+        "license_number": "DL1420110055555", "license_expiry": "2032-12-31",
+        "vehicle_type": "four_wheeler", "capacity": 4,
+    }).status_code == 200
+    assert client.post("/api/profile/vehicle/license", headers=driver_headers, files={
+        "file": ("licence.pdf", b"%PDF-1.4 seat driver document\n%%EOF", "application/pdf"),
+    }).status_code == 200
+    vehicle_id = client.get("/api/admin/licenses", headers=driver_headers).json()[0]["id"]
+    assert client.post(f"/api/admin/licenses/{vehicle_id}/decision?approved=true", headers=driver_headers).status_code == 200
+    ride = client.post("/api/rides", headers=driver_headers, json={
+        "origin": "Dwarka", "destination": "Nehru Place",
+        "departure_time": "2030-02-01T08:30:00+05:30", "seats": 1,
+    })
+    assert ride.status_code == 200
+    ride_id = ride.json()[0]["id"]
+
+    passenger_accounts = []
+    for phone in ("9876543286", "9876543287"):
+        passenger = register(f"Seat Passenger {phone[-2:]}", phone)
+        headers = {"Authorization": f"Bearer {passenger['access_token']}"}
+        with TestingSessionLocal() as db:
+            account = db.scalar(select(User).where(User.phone == f"+91{phone}"))
+            account.is_verified = True
+            db.commit()
+        passenger_accounts.append(headers)
+    first = client.post(f"/api/rides/{ride_id}/book", headers=passenger_accounts[0])
+    second = client.post(f"/api/rides/{ride_id}/book", headers=passenger_accounts[1])
+    assert first.status_code == 200 and second.status_code == 200
+    assert client.post(f"/api/bookings/{first.json()['id']}/decision?accepted=true", headers=driver_headers).status_code == 200
+    overbooked = client.post(f"/api/bookings/{second.json()['id']}/decision?accepted=true", headers=driver_headers)
+    assert overbooked.status_code == 409
+    assert client.get(f"/api/rides/{ride_id}").json()["available_seats"] == 0
+    dashboard = client.get("/api/dashboard", headers=driver_headers).json()
+    pending = next(item for item in dashboard["incoming_bookings"] if item["id"] == second.json()["id"])
+    assert pending["status"] == "requested"
+
+    assert client.get("/api/admin/audit-logs", headers=passenger_accounts[0]).status_code == 403
+    logs = client.get("/api/admin/audit-logs", headers=driver_headers)
+    assert logs.status_code == 200
+    actions = {item["action"] for item in logs.json()["items"]}
+    assert {"admin.license_decision", "ride.publish", "booking.decision", "licence.upload"} <= actions
+    assert all(item["action"] == "booking.decision" for item in client.get(
+        "/api/admin/audit-logs", params={"action": "booking.decision"}, headers=driver_headers
+    ).json()["items"])
+    assert all("license" not in (item.get("detail") or {}) for item in logs.json()["items"])
+
+    users = client.get("/api/admin/users", params={"q": "Seat", "limit": 2}, headers=driver_headers)
+    assert users.status_code == 200
+    assert users.json()["total"] >= 3
+    assert len(users.json()["items"]) == 2
+    assert client.get("/api/admin/users", params={"role": "driver"}, headers=driver_headers).status_code == 200
+    assert client.get("/api/admin/users", headers=passenger_accounts[0]).status_code == 403
+    assert client.get("/api/rides", params={"limit": 1, "offset": 0}).status_code == 200
+    assert client.post("/api/rides", headers=driver_headers, json={
+        "origin": "Rohini", "destination": "Saket",
+        "departure_time": "2030-02-02T09:00:00+05:30", "seats": 2,
+    }).status_code == 200
+    assert len(client.get("/api/rides", params={"limit": 1}).json()) == 1
+    assert client.get("/api/admin/verifications", params={"limit": 1, "offset": 0}, headers=driver_headers).status_code == 200
+
+
+def test_concurrent_seat_updates_do_not_oversell():
+    from backend.app.models import Ride, User, Vehicle
+
+    register("Race Driver", "9876543290")
+    with TestingSessionLocal() as db:
+        account = db.scalar(select(User).where(User.phone == "+919876543290"))
+        account.is_verified = True
+        db.add(Vehicle(
+            owner_id=account.id, make="Honda", model="City",
+            registration_number="DL 01 CC 1234", license_status="approved",
+            vehicle_type="four_wheeler", capacity=4,
+        ))
+        db.flush()
+        ride = Ride(
+            driver_id=account.id, origin="Rohini", destination="Saket",
+            departure_time=datetime(2030, 3, 1, 8, 30), total_seats=1, available_seats=1,
+        )
+        db.add(ride)
+        db.commit()
+        ride_id = ride.id
+
+    def reserve(_worker: int) -> int:
+        for _attempt in range(10):
+            with TestingSessionLocal() as db:
+                try:
+                    result = db.execute(
+                        update(Ride)
+                        .where(Ride.id == ride_id, Ride.available_seats > 0)
+                        .values(available_seats=Ride.available_seats - 1)
+                    )
+                    db.commit()
+                    return result.rowcount
+                except OperationalError:
+                    db.rollback()
+                    time.sleep(0.05)
+        raise AssertionError("Database stayed locked during the concurrency test")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, range(2)))
+    assert sum(results) == 1
+    with TestingSessionLocal() as db:
+        assert db.get(Ride, ride_id).available_seats == 0

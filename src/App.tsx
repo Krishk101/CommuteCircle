@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { dayKey, formatChatDay } from "./lib/format";
 
 type Page = "home" | "find" | "offer" | "dashboard" | "profile" | "admin";
 type User = {
@@ -239,6 +241,7 @@ async function api(path: string, options: RequestInit = {}) {
       ...options,
       credentials: "same-origin",
       headers: {
+        "X-Requested-With": "XMLHttpRequest",
         ...(!isFormData ? { "Content-Type": "application/json" } : {}),
         ...options.headers,
       },
@@ -282,6 +285,7 @@ function App() {
   const [verifiedSignupPhone, setVerifiedSignupPhone] = useState("");
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: NoticeTone } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -356,6 +360,7 @@ function App() {
     setAuthMode(mode);
     setAuthPassword("");
     setAuthError("");
+    setShowPassword(false);
     setAuthOpen(true);
   }
 
@@ -363,6 +368,7 @@ function App() {
     setAuthOpen(false);
     setAuthError("");
     setAuthPassword("");
+    setShowPassword(false);
     resetSignup();
   }
 
@@ -644,6 +650,10 @@ function App() {
               <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">CommuteCircle</p><h2 id="auth-dialog-title" className="mt-2 text-2xl font-bold">{authMode === "login" ? "Welcome back" : "Create your account"}</h2></div>
               <button type="button" aria-label="Close dialog" onClick={closeAuth} className="grid h-10 w-10 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Icon name="close" /></button>
             </div>
+            <div className="segmented mb-5 grid w-full grid-cols-2" role="tablist" aria-label="Account access">
+              <button type="button" role="tab" aria-selected={authMode === "login"} onClick={() => { if (authMode !== "login") openAuth("login"); }} className={`segmented-item justify-center ${authMode === "login" ? "segmented-item-active" : ""}`}>Sign in</button>
+              <button type="button" role="tab" aria-selected={authMode === "register"} onClick={() => { if (authMode !== "register") openAuth("register"); }} className={`segmented-item justify-center ${authMode === "register" ? "segmented-item-active" : ""}`}>Create account</button>
+            </div>
             {authError && <p role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{authError}</p>}
             {authMode === "register" && <>
               <label className="block text-sm font-semibold">Full name
@@ -699,7 +709,10 @@ function App() {
             </>}
             {authMode === "login" && <label className="block text-sm font-semibold">Phone number or email<input name="identifier" autoComplete="username" autoFocus required className="input mt-2" /></label>}
             <label className="mt-4 block text-sm font-semibold">Password
-              <input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} maxLength={128} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input mt-2" />
+              <span className="relative mt-2 block">
+                <input name="password" type={showPassword ? "text" : "password"} autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} maxLength={128} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input pr-16" />
+                <button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2.5 py-1 text-xs font-bold text-[#126b4b] transition hover:bg-[#eef7f1]">{showPassword ? "Hide" : "Show"}</button>
+              </span>
             </label>
             {authMode === "register" && <ul aria-label="Password requirements" aria-live="polite" className="mt-2 grid gap-1 text-xs">
               {passwordRequirements.map((requirement) => <li key={requirement.label} className={requirement.met ? "font-medium text-emerald-700" : "text-slate-500"}>
@@ -709,9 +722,7 @@ function App() {
             <button disabled={authLoading || (authMode === "register" && !signupReady)} className="btn btn-emerald mt-6 w-full py-3">
               {authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}
             </button>
-            <button type="button" onClick={() => openAuth(authMode === "login" ? "register" : "login")} className="mt-4 w-full text-sm font-semibold text-emerald-700">
-              {authMode === "login" ? "New to CommuteCircle? Create an account" : "Already have an account? Sign in"}
-            </button>
+            {authMode === "register" && <p className="mt-4 text-center text-xs leading-5 text-slate-500">You will add your vehicle and driving licence after signup. Workplace verification is needed before you book or offer rides.</p>}
           </form>
         </div>
       )}
@@ -720,6 +731,15 @@ function App() {
 }
 
 function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => void }) {
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const allPlaces = useMemo(() => locationGroups.flatMap((group) => group.places), []);
+
+  function searchFromHero(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    navigate("find", { origin: from.trim(), destination: to.trim() });
+  }
+
   return (
     <main>
       <section className="hero-shell text-white">
@@ -732,7 +752,21 @@ function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => v
               <button onClick={() => navigate("find")} className="btn btn-lg border-0 bg-[#a4edbd] font-bold text-[#103b28] shadow-lg shadow-black/10 hover:bg-[#bcf4cd]">Find a ride <Icon name="arrow" className="h-4 w-4" /></button>
               <button onClick={() => navigate("offer")} className="btn btn-lg border border-white/25 bg-white/[0.06] font-bold text-white hover:bg-white/10"><Icon name="car" className="h-5 w-5" /> Offer a seat</button>
             </div>
-            <div className="mt-8 flex flex-wrap gap-x-5 gap-y-3 text-sm text-[#d0ddd5]">
+            <form onSubmit={searchFromHero} aria-label="Quick ride search" className="mt-8 flex flex-col gap-2 rounded-2xl border border-white/15 bg-white/[0.07] p-2 backdrop-blur sm:flex-row sm:items-center">
+              <label htmlFor="hero-from" className="sr-only">Pickup place</label>
+              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-white px-3">
+                <Icon name="pin" className="h-4 w-4 shrink-0 text-[#16845c]" />
+                <input id="hero-from" name="hero-from" list="hero-places" value={from} onChange={(event) => setFrom(event.target.value)} placeholder="From: e.g. Dwarka Sector 21" autoComplete="off" className="min-h-11 w-full min-w-0 bg-transparent text-sm font-semibold text-[#172b23] outline-none placeholder:font-normal placeholder:text-[#7a8b82]" />
+              </div>
+              <label htmlFor="hero-to" className="sr-only">Destination place</label>
+              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-white px-3">
+                <Icon name="route" className="h-4 w-4 shrink-0 text-[#16845c]" />
+                <input id="hero-to" name="hero-to" list="hero-places" value={to} onChange={(event) => setTo(event.target.value)} placeholder="To: e.g. Cyber City" autoComplete="off" className="min-h-11 w-full min-w-0 bg-transparent text-sm font-semibold text-[#172b23] outline-none placeholder:font-normal placeholder:text-[#7a8b82]" />
+              </div>
+              <button className="btn bg-[#a4edbd] font-bold text-[#103b28] hover:bg-[#bcf4cd] sm:shrink-0"><Icon name="route" className="h-4 w-4" />Search rides</button>
+              <datalist id="hero-places">{allPlaces.map((place) => <option key={place} value={place} />)}</datalist>
+            </form>
+            <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 text-sm text-[#d0ddd5]">
               <span className="inline-flex items-center gap-2"><Icon name="shield" className="h-4 w-4 text-[#8fe2ae]" /> Reviewed drivers</span>
               <span className="inline-flex items-center gap-2"><Icon name="route" className="h-4 w-4 text-[#8fe2ae]" /> Local routes</span>
               <span className="inline-flex items-center gap-2"><Icon name="scooter" className="h-4 w-4 text-[#8fe2ae]" /> Cars and two-wheelers</span>
@@ -1037,6 +1071,23 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
   const [filters, setFilters] = useState({ origin: preset?.origin ?? "", destination: preset?.destination ?? "", departure_time: "" });
   const [loading, setLoading] = useState(true);
   const [hasSearched, setHasSearched] = useState(false);
+  const [sortBy, setSortBy] = useState<"time" | "price" | "seats">("time");
+  const [vehicleFilter, setVehicleFilter] = useState<"all" | "car" | "two_wheeler" | "free">("all");
+  const visibleRides = useMemo(() => {
+    const filtered = rides.filter((ride) => {
+      if (vehicleFilter === "all") return true;
+      if (vehicleFilter === "free") return ride.price_type !== "paid";
+      return ride.vehicle_type === vehicleFilter;
+    });
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "price") {
+        return (a.price_type === "paid" ? a.price_per_seat ?? 0 : 0) - (b.price_type === "paid" ? b.price_per_seat ?? 0 : 0);
+      }
+      if (sortBy === "seats") return b.available_seats - a.available_seats;
+      return new Date(a.departure_time).getTime() - new Date(b.departure_time).getTime();
+    });
+  }, [rides, sortBy, vehicleFilter]);
+  const filtersActive = !!(filters.origin || filters.destination || filters.departure_time);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -1096,6 +1147,8 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
 
   function clearFilters() {
     setFilters({ origin: "", destination: "", departure_time: "" });
+    setVehicleFilter("all");
+    setSortBy("time");
     void loadAll();
   }
 
@@ -1117,7 +1170,23 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
         </div>
       </form>
 
-      {!loading && rides.length > 0 && <p className="mt-6 text-sm font-semibold text-[#5d7067]" role="status">{rides.length} {rides.length === 1 ? "ride" : "rides"} available{hasSearched ? " for your route" : ""}</p>}
+      {!loading && rides.length > 0 && <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm font-semibold text-[#5d7067]" role="status">{visibleRides.length} of {rides.length} {rides.length === 1 ? "ride" : "rides"} shown{hasSearched ? " for your route" : ""}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="segmented" role="group" aria-label="Filter by ride type">
+            {([["all", "All"], ["car", "Car"], ["two_wheeler", "Two-wheeler"], ["free", "Free"]] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={vehicleFilter === value} onClick={() => setVehicleFilter(value)} className={`segmented-item ${vehicleFilter === value ? "segmented-item-active" : ""}`}>{label}</button>
+            ))}
+          </div>
+          <label className="flex items-center gap-2 text-xs font-bold text-[#5d7067]">Sort
+            <select value={sortBy} onChange={(event) => setSortBy(event.target.value as "time" | "price" | "seats")} aria-label="Sort rides" className="input !min-h-9 !w-auto !rounded-lg !py-1.5 text-xs font-semibold">
+              <option value="time">Earliest departure</option>
+              <option value="price">Lowest price</option>
+              <option value="seats">Most seats</option>
+            </select>
+          </label>
+        </div>
+      </div>}
 
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {loading && [1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true">
@@ -1126,11 +1195,14 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
           <div className="skeleton mt-6 h-4 w-1/2" />
           <div className="skeleton mt-4 h-10 w-40 rounded-xl" />
         </div>)}
-        {!loading && rides.map((ride) => <article key={ride.id} className="card flex flex-col p-5 sm:p-6">
+        {!loading && visibleRides.map((ride) => <article key={ride.id} className="card ride-card flex flex-col p-5 sm:p-6">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <p className="text-lg font-extrabold leading-snug">{ride.origin} <span className="text-[#16845c]">→</span> {ride.destination}</p>
-              <p className="mt-1 text-sm text-[#65766d]">With {ride.driver_name}</p>
+              <div className="mt-2 flex items-center gap-2">
+                <span className="avatar h-8 w-8 text-xs" aria-hidden="true">{ride.driver_name.trim().charAt(0).toUpperCase()}</span>
+                <span className="text-sm text-[#65766d]">With <strong className="font-bold text-[#31443a]">{ride.driver_name}</strong></span>
+              </div>
             </div>
             <span className="badge badge-green shrink-0"><Icon name={ride.vehicle_type === "two_wheeler" ? "scooter" : "car"} className="h-4 w-4" />{ride.vehicle_type === "two_wheeler" ? "Two-wheeler" : ride.vehicle_type === "four_wheeler" ? "Car" : "Ride"}</span>
           </div>
@@ -1139,15 +1211,18 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
             <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="users" className="h-4 w-4 text-[#16845c]" />{ride.available_seats} {ride.available_seats === 1 ? "seat" : "seats"} left</span>
           </div>
           <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
-          <p className="mt-2 text-sm font-bold text-[#126b4b]">{priceLabel(ride)}</p>
-          <button disabled={requestedRideIds.includes(ride.id)} onClick={() => book(ride.id)} className={`btn mt-5 w-full sm:w-auto sm:self-start ${requestedRideIds.includes(ride.id) ? "btn-soft" : "btn-primary"}`}>
-            {requestedRideIds.includes(ride.id) ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
-          </button>
+          <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
+            <p className="rounded-full bg-[#e8f4eb] px-3 py-1.5 text-sm font-extrabold text-[#126b4b]">{priceLabel(ride)}</p>
+            <button disabled={requestedRideIds.includes(ride.id)} onClick={() => book(ride.id)} className={`btn ${requestedRideIds.includes(ride.id) ? "btn-soft" : "btn-primary"}`}>
+              {requestedRideIds.includes(ride.id) ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
+            </button>
+          </div>
         </article>)}
-        {!loading && !rides.length && <div className="card border-dashed p-8 text-center md:col-span-2">
-          <p className="text-[#31443a] font-semibold">No rides found for those places yet.</p>
-          <p className="mt-1 text-sm text-[#64766c]">Try a nearby sector, a different departure time, or show all rides.</p>
-          <button onClick={clearFilters} className="btn btn-outline btn-sm mt-4">Show all rides</button>
+        {!loading && !visibleRides.length && <div className="empty-state md:col-span-2">
+          <span className="empty-state-icon"><Icon name="route" className="h-6 w-6" /></span>
+          <p className="font-bold text-[#31443a]">{rides.length ? "No rides match these filters." : "No rides found for those places yet."}</p>
+          <p className="mt-1 text-sm text-[#64766c]">{rides.length ? "Change the ride type or sort, or clear the filters to see all results." : "Try a nearby sector, a different departure time, or show all rides."}</p>
+          <button onClick={clearFilters} className="btn btn-outline btn-sm mt-4">{filtersActive ? "Clear search and show all rides" : "Show all rides"}</button>
         </div>}
       </div>
     </main>
@@ -1170,6 +1245,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
   const [savingVehicle, setSavingVehicle] = useState(false);
   const [uploadingLicense, setUploadingLicense] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [step, setStep] = useState(1);
   const licenseFormRef = useRef<HTMLFormElement>(null);
   const publishFormRef = useRef<HTMLFormElement>(null);
 
@@ -1215,6 +1291,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       setVehicleForm((current) => ({ ...current, license_number: "" }));
       setSeats((current) => Math.min(current, saved.capacity));
       setMessage("Vehicle registered. Upload your driving licence for review.");
+      setStep(2);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not register vehicle", "error");
     } finally {
@@ -1286,6 +1363,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       setRecurrenceEnabled(false);
       setRecurrenceDays(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
       setRecurrenceEnd("");
+      setStep(1);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not publish ride", "error");
     } finally {
@@ -1325,7 +1403,22 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
         </div>
       </section>
 
-      <section className="card mt-5 p-5 sm:p-6">
+      <ol className="mt-6 grid gap-2 sm:grid-cols-3" aria-label="Offer a ride steps">
+        {[
+          { number: 1, label: "Vehicle", done: !!vehicle },
+          { number: 2, label: "Driving licence", done: licenseApproved },
+          { number: 3, label: "Ride details", done: false },
+        ].map((item) => (
+          <li key={item.number}>
+            <button type="button" onClick={() => { if (item.number === 1 || vehicle) setStep(item.number); }} disabled={item.number > 1 && !vehicle} aria-current={step === item.number ? "step" : undefined} className={`step-pill ${step === item.number ? "step-pill-active" : ""} ${item.done && step !== item.number ? "step-pill-done" : ""}`}>
+              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-extrabold ${step === item.number ? "bg-[#153f2f] text-white" : item.done ? "bg-[#16845c] text-white" : "bg-[#e2e9e3] text-[#5d7067]"}`}>{item.done && step !== item.number ? <Icon name="check" className="h-4 w-4" /> : item.number}</span>
+              <span>{item.label}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      {step === 1 && <section className="card mt-4 p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">1</span>
           <div>
@@ -1345,12 +1438,13 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
           />
           <div className="flex flex-wrap items-center gap-3">
             <button disabled={savingVehicle} className="btn btn-primary">{savingVehicle ? "Saving..." : vehicle ? "Save vehicle changes" : "Save vehicle details"}</button>
+            {vehicle && <button type="button" onClick={() => setStep(2)} className="btn btn-emerald">Continue to licence <Icon name="arrow" className="h-4 w-4" /></button>}
             <p className="text-xs text-slate-500">Brand, model, registration number, and licence expiry are required.</p>
           </div>
         </form>
-      </section>
+      </section>}
 
-      <section className="card mt-5 p-5 sm:p-6">
+      {step === 2 && <section className="card mt-4 p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">2</span>
           <div className="min-w-0 flex-1">
@@ -1367,9 +1461,16 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
           <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required aria-label="Driving licence file" className="input flex-1" />
           <button disabled={uploadingLicense} className="btn btn-emerald shrink-0">{uploadingLicense ? "Uploading..." : vehicle.license_status === "pending" ? "Replace licence" : "Submit for review"}</button>
         </form>}
-      </section>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#edf1ee] pt-4">
+          <button type="button" onClick={() => setStep(1)} className="btn btn-outline btn-sm"><Icon name="arrowLeft" className="h-4 w-4" />Back to vehicle</button>
+          <div className="flex flex-wrap items-center gap-3">
+            {vehicle && !licenseApproved && <p className="text-xs font-semibold text-[#8a5a0b]">Your licence must be approved before you can publish.</p>}
+            <button type="button" onClick={() => setStep(3)} className="btn btn-emerald btn-sm">Continue to ride details <Icon name="arrow" className="h-4 w-4" /></button>
+          </div>
+        </div>
+      </section>}
 
-      <section className="card mt-5 p-5 sm:p-6">
+      {step === 3 && <section className="card mt-4 p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">3</span>
           <div>
@@ -1416,9 +1517,12 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
             </div>}
           </div>
           {profileLoaded && !canPublish && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Complete the requirements above and ask an administrator to approve them. <button type="button" onClick={() => navigate("profile")} className="font-bold underline underline-offset-2">Go to profile</button></p>}
-          <button disabled={!canPublish || publishing} className="btn btn-primary w-full py-3">{publishing ? "Publishing..." : "Publish ride"}</button>
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
+            <button type="button" onClick={() => setStep(2)} className="btn btn-outline sm:w-auto"><Icon name="arrowLeft" className="h-4 w-4" />Back to licence</button>
+            <button disabled={!canPublish || publishing} className="btn btn-primary flex-1 py-3">{publishing ? "Publishing..." : "Publish ride"}</button>
+          </div>
         </form>
-      </section>
+      </section>}
     </main>
   );
 }
@@ -1453,7 +1557,8 @@ function timeAgo(value: string) {
 
 function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<{ unread_count: number; items: NotificationItem[] }>({ unread_count: 0, items: [] });
+  const [data, setData] = useState<{ unread_count: number; total?: number; items: NotificationItem[] }>({ unread_count: 0, total: 0, items: [] });
+  const [loadingMore, setLoadingMore] = useState(false);
   const load = useCallback(async () => {
     try {
       setData(await api("/notifications"));
@@ -1469,9 +1574,32 @@ function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
       .catch(() => {
         // Keep the empty list when the first refresh fails.
       });
-    const timer = window.setInterval(() => { void load(); }, 12000);
-    return () => { active = false; window.clearInterval(timer); };
+    // Skip background refresh while the tab is hidden to save requests.
+    const refresh = () => { if (document.visibilityState === "visible") void load(); };
+    const timer = window.setInterval(refresh, 12000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [load]);
+
+  async function loadMore() {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await api(`/notifications?limit=30&offset=${data.items.length}`);
+      setData((current) => {
+        const seen = new Set(current.items.map((entry) => entry.id));
+        return {
+          unread_count: page.unread_count,
+          total: page.total,
+          items: [...current.items, ...(page.items as NotificationItem[]).filter((entry) => !seen.has(entry.id))],
+        };
+      });
+    } catch {
+      // Keep the current list when loading older items fails.
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   async function markAll() {
     try {
@@ -1514,6 +1642,7 @@ function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
               </span>
             </button>)}
             {!data.items.length && <p className="px-4 py-8 text-center text-sm text-[#65766c]">You are all caught up. Booking updates and chat messages will show here.</p>}
+            {data.items.length > 0 && data.items.length < (data.total ?? data.items.length) && <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="w-full border-t border-[#edf1ee] px-4 py-2.5 text-xs font-bold text-[#16845c] transition hover:bg-[#f5faf7] disabled:opacity-60">{loadingMore ? "Loading..." : "Load older notifications"}</button>}
           </div>
         </div>
       </>}
@@ -1535,9 +1664,20 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
 
-  const load = useCallback(async () => {
+  const lastMessageId = useRef(0);
+  const load = useCallback(async (afterId = 0) => {
     try {
-      setThread(await api(`/bookings/${bookingId}/messages`));
+      const url = afterId > 0
+        ? `/bookings/${bookingId}/messages?after_id=${afterId}`
+        : `/bookings/${bookingId}/messages`;
+      const next = await api(url);
+      setThread((current) => {
+        if (!afterId || !current) return next;
+        const seen = new Set(current.messages.map((entry) => entry.id));
+        const fresh = (next.messages as ChatMessage[]).filter((entry) => !seen.has(entry.id));
+        return fresh.length ? { ...current, messages: [...current.messages, ...fresh], status: next.status } : current;
+      });
+      if (next.messages.length) lastMessageId.current = next.messages[next.messages.length - 1].id;
       setError("");
     } catch (errorObject) {
       setError(errorObject instanceof Error ? errorObject.message : "Could not load chat");
@@ -1546,11 +1686,24 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
 
   useEffect(() => {
     let active = true;
+    lastMessageId.current = 0;
     api(`/bookings/${bookingId}/messages`)
-      .then((data) => { if (active) { setThread(data); setError(""); } })
-      .catch((errorObject: unknown) => { if (active) setError(errorObject instanceof Error ? errorObject.message : "Could not load chat"); });
-    const timer = window.setInterval(() => { void load(); }, 5000);
-    return () => { active = false; window.clearInterval(timer); };
+      .then((next) => {
+        if (!active) return;
+        setThread(next);
+        setError("");
+        if (next.messages.length) lastMessageId.current = next.messages[next.messages.length - 1].id;
+      })
+      .catch((errorObject: unknown) => {
+        if (active) setError(errorObject instanceof Error ? errorObject.message : "Could not load chat");
+      });
+    // Poll only for newer messages, and only while the tab is visible.
+    const refresh = () => {
+      if (document.visibilityState === "visible") void load(lastMessageId.current);
+    };
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [bookingId, load]);
 
   useEffect(() => {
@@ -1565,7 +1718,7 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
     try {
       await api(`/bookings/${bookingId}/messages`, { method: "POST", body: JSON.stringify({ body }) });
       setText("");
-      await load();
+      await load(lastMessageId.current);
     } catch (errorObject) {
       setError(errorObject instanceof Error ? errorObject.message : "Could not send message");
     } finally {
@@ -1608,13 +1761,18 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
           {thread?.messages.map((message, index) => {
             const previous = thread.messages[index - 1];
             const sameSender = previous?.sender_id === message.sender_id;
-            return <div key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"} ${sameSender ? "mt-1" : "mt-3"}`}>
-              <div className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${message.mine ? "rounded-br-md bg-[#16845c] text-white" : "rounded-bl-md border border-[#e2e9e3] bg-white text-[#243a30]"}`}>
-                <p className="whitespace-pre-wrap break-words">{message.body}</p>
-                <p className={`mt-1 text-[10px] ${message.mine ? "text-white/70" : "text-[#7a8b82]"}`}>{new Date(message.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
+            const newDay = !previous || dayKey(previous.created_at) !== dayKey(message.created_at);
+            return <div key={message.id}>
+              {newDay && <div className="my-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wide text-[#7a8b82]"><span className="h-px flex-1 bg-[#dde6e0]" /><span>{formatChatDay(message.created_at)}</span><span className="h-px flex-1 bg-[#dde6e0]" /></div>}
+              <div className={`flex ${message.mine ? "justify-end" : "justify-start"} ${sameSender && !newDay ? "mt-1" : "mt-2"}`}>
+                <div className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${message.mine ? "rounded-br-md bg-[#16845c] text-white" : "rounded-bl-md border border-[#e2e9e3] bg-white text-[#243a30]"}`}>
+                  <p className="whitespace-pre-wrap break-words">{message.body}</p>
+                  <p className={`mt-1 text-[10px] ${message.mine ? "text-white/70" : "text-[#7a8b82]"}`}>{new Date(message.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
+                </div>
               </div>
             </div>;
           })}
+          {sending && <p className="mt-2 text-right text-[10px] font-semibold text-[#65766c]">Sending...</p>}
         </div>
         {chatOpen ? <>
           <div className="flex gap-2 overflow-x-auto border-t border-[#e2e9e3] bg-white px-4 pt-3">
@@ -1635,6 +1793,8 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [chatBookingId, setChatBookingId] = useState<number | null>(null);
+  const [tab, setTab] = useState<"all" | "offered" | "bookings" | "incoming">("all");
+  const [confirm, setConfirm] = useState<{ key: string; path: string; success: string; title: string; message: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -1653,12 +1813,12 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
       .finally(() => setLoading(false));
   }, [setMessage]);
 
-  async function action(key: string, path: string, success: string, confirmText?: string) {
-    if (confirmText && !window.confirm(confirmText)) return;
+  async function action(key: string, path: string, success: string) {
     setBusy(key);
     try {
       await api(path, { method: "POST" });
       setMessage(success);
+      setConfirm(null);
       await load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Action failed", "error");
@@ -1666,6 +1826,16 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
       setBusy(null);
     }
   }
+
+  const activeBookings = data ? data.bookings.filter((booking) => ["requested", "accepted"].includes(booking.status)).length : 0;
+  const pendingIncoming = data ? data.incoming_bookings.filter((booking) => booking.status === "requested").length : 0;
+  const upcomingOffered = data ? data.offered_rides.filter((ride) => ride.status === "scheduled").length : 0;
+  const dashboardTabs = data ? [
+    { id: "all" as const, label: "All activity", count: data.offered_rides.length + data.bookings.length + data.incoming_bookings.length },
+    { id: "offered" as const, label: "Offered rides", count: data.offered_rides.length },
+    { id: "bookings" as const, label: "My bookings", count: data.bookings.length },
+    { id: "incoming" as const, label: "Requests to review", count: data.incoming_bookings.length },
+  ] : [];
 
   return (
     <main className="page-shell max-w-7xl">
@@ -1678,13 +1848,26 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
         <button type="button" onClick={() => { setLoading(true); void load(); }} disabled={loading} className="btn btn-outline btn-sm"><Icon name="refresh" className="h-4 w-4" />Refresh</button>
       </div>
 
+      {data && <>
+        <section className="mt-6 grid gap-3 sm:grid-cols-3" aria-label="Ride summary">
+          <article className="stat-tile"><span className="stat-tile-icon"><Icon name="car" className="h-5 w-5" /></span><div><p className="text-2xl font-extrabold">{upcomingOffered}</p><p className="text-xs font-bold text-[#5d7067]">Upcoming offered rides</p></div></article>
+          <article className="stat-tile"><span className="stat-tile-icon"><Icon name="route" className="h-5 w-5" /></span><div><p className="text-2xl font-extrabold">{activeBookings}</p><p className="text-xs font-bold text-[#5d7067]">Active seat requests</p></div></article>
+          <article className={`stat-tile ${pendingIncoming ? "stat-tile-attention" : ""}`}><span className="stat-tile-icon"><Icon name="bell" className="h-5 w-5" /></span><div><p className="text-2xl font-extrabold">{pendingIncoming}</p><p className="text-xs font-bold text-[#5d7067]">Requests waiting for you</p></div></article>
+        </section>
+        <div className="segmented mt-5 w-full overflow-x-auto sm:w-auto" role="tablist" aria-label="My rides sections">
+          {dashboardTabs.map((item) => (
+            <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} onClick={() => setTab(item.id)} className={`segmented-item ${tab === item.id ? "segmented-item-active" : ""}`}>{item.label} <span className="rounded-full bg-black/[0.06] px-1.5 text-[11px]">{item.count}</span></button>
+          ))}
+        </div>
+      </>}
+
       {loading && !data && <div className="mt-8 grid gap-5 lg:grid-cols-2">
         {[1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true"><div className="skeleton h-5 w-1/2" /><div className="skeleton mt-3 h-4 w-2/3" /><div className="skeleton mt-5 h-9 w-32 rounded-xl" /></div>)}
         <p className="sr-only" role="status">Loading your rides...</p>
       </div>}
 
-      {data && <div className="mt-8 grid gap-6 lg:grid-cols-2">
-        <section className="card p-5 sm:p-6">
+      {data && <div className="mt-5 grid gap-6 lg:grid-cols-2">
+        {(tab === "all" || tab === "offered") && <section className="card p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">Offered rides</h2>
             <span className="badge badge-slate">{data.offered_rides.length}</span>
@@ -1697,16 +1880,18 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(ride.departure_time)}</p>
             <p className="mt-1 text-sm text-[#65766c]">{ride.available_seats} of {ride.total_seats ?? ride.available_seats} seats available</p>
             <p className="mt-1 text-sm font-semibold text-[#126b4b]">{priceLabel(ride)}</p>
-            {ride.status === "scheduled" && <button disabled={busy === `ride-${ride.id}`} onClick={() => action(`ride-${ride.id}`, `/rides/${ride.id}/cancel`, "Ride cancelled", "Cancel this ride? Accepted and pending bookings will also be cancelled.")} className="btn btn-danger btn-sm mt-3">{busy === `ride-${ride.id}` ? "Cancelling..." : "Cancel ride"}</button>}
+            {ride.status === "scheduled" && <button disabled={busy === `ride-${ride.id}`} onClick={() => setConfirm({ key: `ride-${ride.id}`, path: `/rides/${ride.id}/cancel`, success: "Ride cancelled", title: "Cancel this ride?", message: "Accepted and pending bookings for this ride will also be cancelled. Commuters will get a notification." })} className="btn btn-danger btn-sm mt-3">{busy === `ride-${ride.id}` ? "Cancelling..." : "Cancel ride"}</button>}
           </article>)}
-            {!data.offered_rides.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
-              <p className="text-sm text-[#64766c]">You have not offered any rides yet.</p>
-              <button onClick={() => navigate("offer")} className="btn btn-soft btn-sm mt-3">Offer a ride</button>
+            {!data.offered_rides.length && <div className="empty-state">
+              <span className="empty-state-icon"><Icon name="car" className="h-6 w-6" /></span>
+              <p className="font-bold text-[#31443a]">You have not offered any rides yet.</p>
+              <p className="mt-1 text-sm text-[#64766c]">Register your vehicle and publish a commute route to share seats.</p>
+              <button onClick={() => navigate("offer")} className="btn btn-soft btn-sm mt-4">Offer a ride</button>
             </div>}
           </div>
-        </section>
+        </section>}
 
-        <section className="card p-5 sm:p-6">
+        {(tab === "all" || tab === "bookings") && <section className="card p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">My bookings</h2>
             <span className="badge badge-slate">{data.bookings.length}</span>
@@ -1721,18 +1906,20 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             {booking.status === "accepted" && booking.driver_phone && <a href={`tel:${booking.driver_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call driver · {booking.driver_phone}</a>}
             {["requested", "accepted"].includes(booking.status) && <div className="mt-3 flex flex-wrap gap-2">
               <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with driver"}</button>
-              <button disabled={busy === `booking-${booking.id}`} onClick={() => action(`booking-${booking.id}`, `/bookings/${booking.id}/cancel`, "Booking cancelled", "Cancel this booking?")} className="btn btn-danger btn-sm">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>
+              <button disabled={busy === `booking-${booking.id}`} onClick={() => setConfirm({ key: `booking-${booking.id}`, path: `/bookings/${booking.id}/cancel`, success: "Booking cancelled", title: "Cancel this booking?", message: "The driver will be notified. You can request another ride any time." })} className="btn btn-danger btn-sm">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>
             </div>}
             {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} />}
           </article>)}
-            {!data.bookings.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
-              <p className="text-sm text-[#64766c]">You have not requested a seat yet.</p>
-              <button onClick={() => navigate("find")} className="btn btn-soft btn-sm mt-3">Find a ride</button>
+            {!data.bookings.length && <div className="empty-state">
+              <span className="empty-state-icon"><Icon name="route" className="h-6 w-6" /></span>
+              <p className="font-bold text-[#31443a]">You have not requested a seat yet.</p>
+              <p className="mt-1 text-sm text-[#64766c]">Search for a ride on your route and send a request.</p>
+              <button onClick={() => navigate("find")} className="btn btn-soft btn-sm mt-4">Find a ride</button>
             </div>}
           </div>
-        </section>
+        </section>}
 
-        <section className="card p-5 sm:p-6 lg:col-span-2">
+        {(tab === "all" || tab === "incoming") && <section className="card p-5 sm:p-6 lg:col-span-2">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">Incoming booking requests</h2>
             <span className="badge badge-slate">{data.incoming_bookings.length}</span>
@@ -1748,8 +1935,8 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             {booking.status === "accepted" && booking.passenger_phone && <a href={`tel:${booking.passenger_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call passenger · {booking.passenger_phone}</a>}
             {["requested", "accepted"].includes(booking.status) && <div className="mt-4 flex flex-wrap gap-2">
               {booking.status === "requested" && <>
-                <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=true`, "Booking accepted")} className="btn btn-emerald btn-sm">Accept</button>
-                <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=false`, "Booking rejected")} className="btn btn-outline btn-sm">Reject</button>
+                <button disabled={busy === `decide-${booking.id}`} onClick={() => setConfirm({ key: `decide-${booking.id}`, path: `/bookings/${booking.id}/decision?accepted=true`, success: "Booking accepted", title: "Accept this booking?", message: `Accept ${booking.passenger_name} for ${booking.ride.origin} → ${booking.ride.destination}? A seat will be reserved and both phone numbers will be shared.` })} className="btn btn-emerald btn-sm">Accept</button>
+                <button disabled={busy === `decide-${booking.id}`} onClick={() => setConfirm({ key: `decide-${booking.id}`, path: `/bookings/${booking.id}/decision?accepted=false`, success: "Booking rejected", title: "Decline this request?", message: `${booking.passenger_name} will be notified that this seat is not available.` })} className="btn btn-outline btn-sm">Reject</button>
               </>}
               <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with passenger"}</button>
             </div>}
@@ -1757,8 +1944,10 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
           </article>)}
             {!data.incoming_bookings.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center text-sm text-[#64766c] md:col-span-2">New booking requests for your rides will show here.</p>}
           </div>
-        </section>
+        </section>}
       </div>}
+
+      {confirm && <ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.title.startsWith("Accept") ? "Accept booking" : confirm.title.startsWith("Decline") ? "Decline request" : "Yes, cancel"} busy={busy === confirm.key} onCancel={() => { if (!busy) setConfirm(null); }} onConfirm={() => void action(confirm.key, confirm.path, confirm.success)} />}
     </main>
   );
 }
@@ -1785,6 +1974,8 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   const [workplaceCode, setWorkplaceCode] = useState("");
   const [workplaceSending, setWorkplaceSending] = useState(false);
   const [workplaceVerifying, setWorkplaceVerifying] = useState(false);
+  const [tab, setTab] = useState<"account" | "workplace" | "driver">("account");
+  const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
   const licenseFormRef = useRef<HTMLFormElement>(null);
   const photoFormRef = useRef<HTMLFormElement>(null);
 
@@ -1864,11 +2055,11 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   }
 
   async function removePhoto() {
-    if (!window.confirm("Remove your profile photo?")) return;
     setPhotoUploading(true);
     try {
       const result = await api("/profile/photo", { method: "DELETE" });
       setUser(result.user);
+      setConfirmRemovePhoto(false);
       setMessage("Profile photo removed.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not remove profile photo", "error"); }
     finally { setPhotoUploading(false); }
@@ -1999,7 +2190,14 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
         </div>
       </div>}
 
-      <div className="mt-7 grid gap-6 md:grid-cols-2">
+      <div className="segmented mt-6 w-full overflow-x-auto sm:w-auto" role="tablist" aria-label="Profile sections">
+        {([["account", "Account"], ["workplace", "Workplace verification"], ["driver", profile?.vehicle ? "Driver & vehicle" : "Become a driver"]] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`segmented-item ${tab === id ? "segmented-item-active" : ""}`}>{label}</button>
+        ))}
+      </div>
+
+      <div className="mt-5 grid gap-6 md:grid-cols-2">
+        {tab === "account" && <>
         <section className="card self-start p-5 sm:p-6">
           <h2 className="text-lg font-extrabold">Profile photo</h2>
           <p className="mt-1 text-sm text-[#65766c]">Add a clear photo of your face. It shows in the header and on your profile when you sign in.</p>
@@ -2009,7 +2207,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
               <input name="file" type="file" accept="image/jpeg,image/png,image/webp" required aria-label="Profile photo file" className="input min-w-0 flex-1" />
               <button disabled={photoUploading} className="btn btn-emerald btn-sm shrink-0">{photoUploading ? "Uploading..." : user?.photo_url ? "Change photo" : "Upload photo"}</button>
             </form>
-            {user?.photo_url && <button type="button" onClick={removePhoto} disabled={photoUploading} className="btn btn-outline btn-sm shrink-0">Remove</button>}
+            {user?.photo_url && <button type="button" onClick={() => setConfirmRemovePhoto(true)} disabled={photoUploading} className="btn btn-outline btn-sm shrink-0">Remove</button>}
           </div>
           <p className="mt-2 text-xs text-slate-500">JPG, PNG, or WebP, up to 2 MB.</p>
         </section>
@@ -2033,7 +2231,9 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
           </label>
           <button disabled={profileSaving} className="btn btn-primary mt-5">{profileSaving ? "Saving..." : "Save profile"}</button>
         </form>
+        </>}
 
+        {tab === "workplace" && <>
         <section className="card p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">Workplace verification</h2>
@@ -2071,8 +2271,9 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
             <button className="btn btn-emerald btn-sm">Verify email</button>
           </form>}
         </section>
+        </>}
 
-        <section className="card p-5 sm:p-6 md:col-span-2">
+        {tab === "driver" && <section className="card p-5 sm:p-6 md:col-span-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="eyebrow">Driver onboarding</p>
@@ -2138,8 +2339,10 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
             </>}
             <p className="mt-2 text-xs text-slate-500">Maximum file size: 5 MB. Your licence is stored privately and visible only to administrators.</p>
           </div>}
-        </section>
+        </section>}
       </div>
+
+      {confirmRemovePhoto && <ConfirmDialog title="Remove your profile photo?" message="Your profile will show your initial instead. You can upload a new photo at any time." confirmLabel="Remove photo" busy={photoUploading} onCancel={() => { if (!photoUploading) setConfirmRemovePhoto(false); }} onConfirm={() => void removePhoto()} />}
     </main>
   );
 }
@@ -2184,22 +2387,49 @@ type AdminOverview = {
     scheduled_rides: number;
     total_bookings: number;
     pending_bookings: number;
+    verified_percent?: number;
   };
   pending_verifications: AdminVerification[];
   pending_licenses: AdminLicense[];
   recent_users: { id: number; name: string; role: string; company: string | null; is_verified: boolean; phone: string | null }[];
 };
+type AdminUser = { id: number; name: string; email: string | null; phone: string | null; role: string; company: string | null; is_verified: boolean; status: string };
+type AuditItem = { id: number; actor_id: number | null; action: string; target_type: string | null; target_id: string | null; ip_address: string | null; detail: Record<string, unknown> | null; created_at: string };
 
 function Admin({ setMessage }: { setMessage: MessageHandler }) {
   const [data, setData] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [verificationSearch, setVerificationSearch] = useState("");
+  const [licenseSearch, setLicenseSearch] = useState("");
+  const [confirm, setConfirm] = useState<{ kind: "verification" | "license"; id: number; approved: boolean; name: string } | null>(null);
+  const [userQuery, setUserQuery] = useState("");
+  const [usersData, setUsersData] = useState<{ total: number; items: AdminUser[] } | null>(null);
+  const [auditItems, setAuditItems] = useState<AuditItem[]>([]);
+  const [auditExpanded, setAuditExpanded] = useState(false);
 
   const reload = useCallback(async () => {
     try {
       setData(await api("/admin/overview"));
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"); }
     finally { setLoading(false); }
+  }, [setMessage]);
+
+  const loadAudit = useCallback(async () => {
+    try {
+      const result = await api(`/admin/audit-logs?limit=${auditExpanded ? 50 : 12}`);
+      setAuditItems(result.items);
+    } catch {
+      // The audit list is secondary; the rest of the dashboard still works.
+    }
+  }, [auditExpanded]);
+
+  const loadUsers = useCallback(async (query: string) => {
+    try {
+      const params = new URLSearchParams({ limit: "10" });
+      if (query.trim()) params.set("q", query.trim());
+      setUsersData(await api(`/admin/users?${params}`));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load users", "error"); }
   }, [setMessage]);
 
   useEffect(() => {
@@ -2209,12 +2439,30 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
       .finally(() => setLoading(false));
   }, [setMessage]);
 
+  useEffect(() => {
+    let active = true;
+    api(`/admin/audit-logs?limit=${auditExpanded ? 50 : 12}`)
+      .then((result) => { if (active) setAuditItems(result.items); })
+      .catch(() => { /* Secondary panel. */ });
+    return () => { active = false; };
+  }, [auditExpanded]);
+
+  useEffect(() => {
+    let active = true;
+    api("/admin/users?limit=10")
+      .then((result) => { if (active) setUsersData(result); })
+      .catch(() => { /* Users table stays empty until a search. */ });
+    return () => { active = false; };
+  }, []);
+
   async function decide(id: number, approved: boolean) {
     setBusy(`verification-${id}`);
     try {
       await api(`/admin/verifications/${id}/decision?approved=${approved}`, { method: "POST" });
       setMessage(approved ? "Workplace verification approved." : "Workplace verification rejected.");
+      setConfirm(null);
       await reload();
+      await loadAudit();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Decision failed", "error"); }
     finally { setBusy(null); }
   }
@@ -2224,9 +2472,31 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
     try {
       await api(`/admin/licenses/${id}/decision?approved=${approved}`, { method: "POST" });
       setMessage(approved ? "Driving licence approved." : "Driving licence rejected.");
+      setConfirm(null);
       await reload();
+      await loadAudit();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Decision failed", "error"); }
     finally { setBusy(null); }
+  }
+
+  const filteredVerifications = useMemo(() => {
+    const term = verificationSearch.trim().toLowerCase();
+    if (!data || !term) return data?.pending_verifications ?? [];
+    return data.pending_verifications.filter((item) =>
+      [item.name, item.email, item.phone, item.company, item.work_email, item.evidence].some((value) => value?.toLowerCase().includes(term)),
+    );
+  }, [data, verificationSearch]);
+  const filteredLicenses = useMemo(() => {
+    const term = licenseSearch.trim().toLowerCase();
+    if (!data || !term) return data?.pending_licenses ?? [];
+    return data.pending_licenses.filter((item) =>
+      [item.owner_name, item.owner_email, item.owner_phone, item.company, item.make, item.model, item.registration_number].some((value) => value?.toLowerCase().includes(term)),
+    );
+  }, [data, licenseSearch]);
+
+  function searchUsers(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void loadUsers(userQuery);
   }
 
   async function openLicense(id: number) {
@@ -2255,7 +2525,7 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
     { label: "Pending approvals", value: stats.pending_approvals, hint: "Needs your review", tone: "amber", icon: "alert" as const },
     { label: "Workplace verifications", value: stats.pending_verifications, hint: "Pending requests", tone: "amber", icon: "building" as const },
     { label: "Driving licences", value: stats.pending_licenses, hint: "Documents to review", tone: "amber", icon: "shield" as const },
-    { label: "Total users", value: stats.total_users, hint: `${stats.verified_users} verified`, tone: "slate", icon: "users" as const },
+    { label: "Total users", value: stats.total_users, hint: `${stats.verified_users} verified · ${stats.verified_percent ?? 0}% of users`, tone: "slate", icon: "users" as const },
     { label: "Drivers", value: stats.total_drivers, hint: "Registered drivers", tone: "green", icon: "car" as const },
     { label: "Scheduled rides", value: stats.scheduled_rides, hint: `${stats.pending_bookings} booking requests`, tone: "green", icon: "route" as const },
   ] : [];
@@ -2303,7 +2573,14 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             </div>
             <a href="#licenses" className="btn btn-outline btn-sm">Go to licence reviews</a>
           </div>
-          <div className="mt-4 grid gap-4">{data.pending_verifications.map((item) => <article key={item.id} className="card p-5 sm:p-6">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <label className="w-full max-w-sm text-sm font-semibold">
+              <span className="sr-only">Search workplace verifications</span>
+              <input type="search" value={verificationSearch} onChange={(event) => setVerificationSearch(event.target.value)} placeholder="Search name, company, or work email" className="input !min-h-11" />
+            </label>
+            {verificationSearch && <p className="text-sm text-[#5d7067]" role="status">{filteredVerifications.length} of {data.pending_verifications.length} shown</p>}
+          </div>
+          <div className="mt-4 grid gap-4">{filteredVerifications.map((item) => <article key={item.id} className="card p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="font-bold">{item.name}</p>
@@ -2314,11 +2591,12 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             {item.work_email && <p className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-[#31443a]"><Icon name="mail" className="h-4 w-4 text-[#16845c]" />{item.work_email}</p>}
             <p className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-[#f7faf8] px-4 py-3 text-sm text-[#5d7067]">{item.evidence || "No evidence added"}</p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <button disabled={busy === `verification-${item.id}`} onClick={() => decide(item.id, true)} className="btn btn-emerald btn-sm">{busy === `verification-${item.id}` ? "Saving..." : "Approve"}</button>
-              <button disabled={busy === `verification-${item.id}`} onClick={() => decide(item.id, false)} className="btn btn-outline btn-sm">Reject</button>
+              <button disabled={busy === `verification-${item.id}`} onClick={() => setConfirm({ kind: "verification", id: item.id, approved: true, name: item.name })} className="btn btn-emerald btn-sm">{busy === `verification-${item.id}` ? "Saving..." : "Approve"}</button>
+              <button disabled={busy === `verification-${item.id}`} onClick={() => setConfirm({ kind: "verification", id: item.id, approved: false, name: item.name })} className="btn btn-outline btn-sm">Reject</button>
             </div>
           </article>)}
             {!data.pending_verifications.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending verification requests.</p>}
+            {data.pending_verifications.length > 0 && !filteredVerifications.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending verification matches “{verificationSearch}”.</p>}
           </div>
         </section>
 
@@ -2330,7 +2608,14 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             </div>
             <a href="#verifications" className="btn btn-outline btn-sm">Back to verifications</a>
           </div>
-          <div className="mt-4 grid gap-4">{data.pending_licenses.map((license) => <article key={license.id} className="card p-5 sm:p-6">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <label className="w-full max-w-sm text-sm font-semibold">
+              <span className="sr-only">Search driving licence reviews</span>
+              <input type="search" value={licenseSearch} onChange={(event) => setLicenseSearch(event.target.value)} placeholder="Search driver, company, or vehicle" className="input !min-h-11" />
+            </label>
+            {licenseSearch && <p className="text-sm text-[#5d7067]" role="status">{filteredLicenses.length} of {data.pending_licenses.length} shown</p>}
+          </div>
+          <div className="mt-4 grid gap-4">{filteredLicenses.map((license) => <article key={license.id} className="card p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="font-bold">{license.owner_name} · {[license.make, license.model].filter(Boolean).join(" ")}</p>
@@ -2342,34 +2627,82 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             </div>
             <div className="mt-4 flex flex-wrap gap-2">
               <button onClick={() => openLicense(license.id)} className="btn btn-outline btn-sm">View document</button>
-              <button disabled={busy === `license-${license.id}`} onClick={() => decideLicense(license.id, true)} className="btn btn-emerald btn-sm">{busy === `license-${license.id}` ? "Saving..." : "Approve"}</button>
-              <button disabled={busy === `license-${license.id}`} onClick={() => decideLicense(license.id, false)} className="btn btn-outline btn-sm">Reject</button>
+              <button disabled={busy === `license-${license.id}`} onClick={() => setConfirm({ kind: "license", id: license.id, approved: true, name: license.owner_name })} className="btn btn-emerald btn-sm">{busy === `license-${license.id}` ? "Saving..." : "Approve"}</button>
+              <button disabled={busy === `license-${license.id}`} onClick={() => setConfirm({ kind: "license", id: license.id, approved: false, name: license.owner_name })} className="btn btn-outline btn-sm">Reject</button>
             </div>
           </article>)}
             {!data.pending_licenses.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending driving licences.</p>}
+            {data.pending_licenses.length > 0 && !filteredLicenses.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending licence matches “{licenseSearch}”.</p>}
           </div>
         </section>
 
         <section className="mt-10">
-          <h2 className="text-xl font-extrabold">Recent users</h2>
-          <div className="card mt-4 divide-y divide-[#edf1ee] p-2">
-            {data.recent_users.map((account) => <div key={account.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-3">
-              <div className="flex items-center gap-3">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#e3f2e8] text-xs font-extrabold text-[#126b4b]">{account.name.trim().charAt(0).toUpperCase()}</span>
-                <div>
-                  <p className="text-sm font-bold">{account.name}</p>
-                  <p className="text-xs text-[#65766c]">{account.company || "No company"}{account.phone ? ` · ${account.phone}` : ""}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="badge badge-slate">{pretty(account.role)}</span>
-                <span className={account.is_verified ? "badge badge-green" : "badge badge-amber"}>{account.is_verified ? "Verified" : "Unverified"}</span>
-              </div>
-            </div>)}
-            {!data.recent_users.length && <p className="p-4 text-center text-sm text-[#64766c]">No users yet.</p>}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold">Users</h2>
+              <p className="mt-1 text-sm text-[#64766c]">Search accounts by name, email, or phone number.</p>
+            </div>
+            <form onSubmit={searchUsers} className="flex w-full gap-2 sm:w-auto" role="search">
+              <label className="min-w-0 flex-1 sm:w-72">
+                <span className="sr-only">Search users</span>
+                <input type="search" value={userQuery} onChange={(event) => setUserQuery(event.target.value)} placeholder="Search users" className="input !min-h-11" />
+              </label>
+              <button className="btn btn-primary btn-sm shrink-0">Search</button>
+            </form>
+          </div>
+          <div className="card mt-4 overflow-x-auto">
+            <table className="admin-table">
+              <thead><tr><th>User</th><th>Contact</th><th>Role</th><th>Company</th><th>Status</th></tr></thead>
+              <tbody>
+                {(usersData?.items ?? []).map((account) => <tr key={account.id}>
+                  <td><span className="flex items-center gap-2.5"><span className="avatar h-8 w-8 text-xs" aria-hidden="true">{account.name.trim().charAt(0).toUpperCase()}</span><span className="font-bold text-[#243a30]">{account.name}</span></span></td>
+                  <td><span className="block">{account.email || "—"}</span>{account.phone && <span className="block text-xs text-[#7a8b82]">{account.phone}</span>}</td>
+                  <td><span className="badge badge-slate">{pretty(account.role)}</span></td>
+                  <td>{account.company || "—"}</td>
+                  <td><span className={account.is_verified ? "badge badge-green" : "badge badge-amber"}>{account.is_verified ? "Verified" : "Unverified"}</span></td>
+                </tr>)}
+              </tbody>
+            </table>
+            {usersData && !usersData.items.length && <p className="p-5 text-center text-sm text-[#64766c]">No user matches this search.</p>}
+            {!usersData && <p className="p-5 text-center text-sm text-[#64766c]">Loading users...</p>}
+          </div>
+          {usersData && usersData.total > usersData.items.length && <p className="mt-2 text-xs text-[#7a8b82]">Showing {usersData.items.length} of {usersData.total} matching users. Refine the search to narrow the list.</p>}
+        </section>
+
+        <section className="mt-10">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold">Recent security activity</h2>
+              <p className="mt-1 text-sm text-[#64766c]">Audit trail for sign-ins, bookings, rides, and admin decisions.</p>
+            </div>
+            <button type="button" onClick={() => setAuditExpanded((value) => !value)} className="btn btn-outline btn-sm">{auditExpanded ? "Show recent only" : "Show more"}</button>
+          </div>
+          <div className="card mt-4 overflow-x-auto">
+            <table className="admin-table">
+              <thead><tr><th>When</th><th>Action</th><th>Target</th><th>IP address</th></tr></thead>
+              <tbody>
+                {auditItems.map((item) => <tr key={item.id}>
+                  <td className="whitespace-nowrap">{timeAgo(item.created_at)}</td>
+                  <td><code className="rounded bg-[#f1f5f2] px-1.5 py-0.5 text-xs font-semibold text-[#31443a]">{item.action}</code></td>
+                  <td>{item.target_type ? `${item.target_type} ${item.target_id ?? ""}`.trim() : "—"}</td>
+                  <td className="whitespace-nowrap text-xs text-[#7a8b82]">{item.ip_address || "—"}</td>
+                </tr>)}
+              </tbody>
+            </table>
+            {!auditItems.length && <p className="p-5 text-center text-sm text-[#64766c]">No activity recorded yet.</p>}
           </div>
         </section>
       </>}
+
+      {confirm && <ConfirmDialog
+        title={confirm.approved ? `Approve ${confirm.kind === "license" ? "driving licence" : "workplace verification"} for ${confirm.name}?` : `Reject ${confirm.kind === "license" ? "driving licence" : "workplace verification"} for ${confirm.name}?`}
+        message={confirm.approved ? (confirm.kind === "license" ? "The driver is notified and can publish rides." : "The commuter is notified and can book or offer rides.") : "The user is notified and can submit corrected details or documents."}
+        confirmLabel={confirm.approved ? "Approve" : "Reject"}
+        tone={confirm.approved ? "primary" : "danger"}
+        busy={busy === `${confirm.kind === "license" ? "license" : "verification"}-${confirm.id}`}
+        onCancel={() => { if (!busy) setConfirm(null); }}
+        onConfirm={() => { if (confirm.kind === "license") void decideLicense(confirm.id, confirm.approved); else void decide(confirm.id, confirm.approved); }}
+      />}
     </main>
   );
 }

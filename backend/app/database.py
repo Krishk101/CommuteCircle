@@ -139,6 +139,17 @@ def initialize_database():
             "ON bookings (ride_id, passenger_id) "
             "WHERE status IN ('requested', 'accepted')"
         ))
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS ix_rides_driver_departure ON rides (driver_id, departure_time)",
+            "CREATE INDEX IF NOT EXISTS ix_rides_status_departure ON rides (status, departure_time)",
+            "CREATE INDEX IF NOT EXISTS ix_bookings_ride_status ON bookings (ride_id, status)",
+            "CREATE INDEX IF NOT EXISTS ix_bookings_passenger_created ON bookings (passenger_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_chat_messages_booking_message ON chat_messages (booking_id, id)",
+            "CREATE INDEX IF NOT EXISTS ix_notifications_user_read_message ON notifications (user_id, is_read, id)",
+            "CREATE INDEX IF NOT EXISTS ix_verifications_status_id ON verifications (status, id)",
+            "CREATE INDEX IF NOT EXISTS ix_audit_logs_action_created ON audit_logs (action, created_at)",
+        ):
+            connection.execute(text(statement))
     _make_user_email_nullable()
 
 
