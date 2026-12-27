@@ -70,6 +70,36 @@ type VehicleDetails = {
 };
 type NoticeTone = "success" | "error" | "info";
 type MessageHandler = (value: string, tone?: NoticeTone) => void;
+type ProfileTab = "account" | "workplace" | "driver";
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-rose-700">
+      <Icon name="alert" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{message}
+    </p>
+  );
+}
+
+const REG_NUMBER_INDIA = /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,6}$/;
+const REG_NUMBER_BHARAT = /^\d{2}BH\d{4}[A-Z]{1,2}$/;
+const LICENSE_NUMBER_INDIA = /^[A-Z]{2}[A-Z0-9]{10,18}$/;
+const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+function validateVehicleDetails(value: VehicleDetails, licenseNumberSet?: boolean) {
+  const errors: Partial<Record<keyof VehicleDetails, string>> = {};
+  if (value.make.trim().length < 2) errors.make = "Enter the vehicle brand or company (at least 2 characters).";
+  if (!value.model.trim()) errors.model = "Enter the vehicle model.";
+  const registration = value.registration_number.replace(/[\s-]/g, "").toUpperCase();
+  if (!registration) errors.registration_number = "Enter the registration number from your RC.";
+  else if (!REG_NUMBER_INDIA.test(registration) && !REG_NUMBER_BHARAT.test(registration)) errors.registration_number = "Enter a valid registration number, for example DL 3C AB 1234.";
+  const licence = value.license_number.replace(/[\s-]/g, "").toUpperCase();
+  if (!licence && !licenseNumberSet) errors.license_number = "Enter your driving licence number.";
+  else if (licence && !LICENSE_NUMBER_INDIA.test(licence)) errors.license_number = "Enter a valid Indian driving licence number.";
+  if (!value.license_expiry) errors.license_expiry = "Choose your licence expiry date.";
+  else if (value.license_expiry < todayLocal()) errors.license_expiry = "The licence expiry date must be today or later.";
+  return errors;
+}
 type SearchPreset = { origin: string; destination: string };
 
 const companies: { name: string; domains: string[] }[] = [
@@ -290,14 +320,20 @@ function App() {
   const [signupCode, setSignupCode] = useState("");
   const [verifiedSignupPhone, setVerifiedSignupPhone] = useState("");
   const [authError, setAuthError] = useState("");
+  const [authFieldErrors, setAuthFieldErrors] = useState<Record<string, string>>({});
+  const [otpError, setOtpError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; tone: NoticeTone } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; tone: NoticeTone; id: number } | null>(null);
+  const [profileTab, setProfileTab] = useState<ProfileTab>("account");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const pendingPage = useRef<Page | null>(null);
   const setMessage = useCallback((text: string, tone: NoticeTone = "success") => {
-    setNotice({ text, tone });
+    setNotice({ text, tone, id: Date.now() });
+  }, []);
+  const clearAuthFieldError = useCallback((field: string) => {
+    setAuthFieldErrors((current) => (current[field] ? { ...current, [field]: "" } : current));
   }, []);
   const validSignupPhone = /^[6-9]\d{9}$/.test(signupPhone);
   const passwordRequirements = [
@@ -307,7 +343,7 @@ function App() {
     { label: "One special character (for example !@#)", met: /[^A-Za-z0-9]/.test(authPassword) },
   ];
   const validSignupPassword = passwordRequirements.every((requirement) => requirement.met);
-  const validSignupEmail = !signupEmail || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(signupEmail);
+  const validSignupEmail = !signupEmail || EMAIL_PATTERN.test(signupEmail);
   const signupReady = signupName.trim().length >= 2 && validSignupPhone && validSignupPassword
     && validSignupEmail && verifiedSignupPhone === signupPhone && signupCompany.trim().length >= 2;
 
@@ -320,8 +356,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!notice || notice.tone === "error") return;
-    const timer = window.setTimeout(() => setNotice(null), 6000);
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), notice.tone === "error" ? 8000 : 5000);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -350,6 +386,7 @@ function App() {
   }, [authOpen]);
 
   function resetSignup() {
+    setOtpError("");
     setOtpChallenge(null);
     setResendSeconds(0);
     setSignupName("");
@@ -366,6 +403,7 @@ function App() {
     setAuthMode(mode);
     setAuthPassword("");
     setAuthError("");
+    setAuthFieldErrors({});
     setShowPassword(false);
     setAuthOpen(true);
   }
@@ -373,20 +411,23 @@ function App() {
   function closeAuth() {
     setAuthOpen(false);
     setAuthError("");
+    setAuthFieldErrors({});
     setAuthPassword("");
     setShowPassword(false);
     resetSignup();
   }
 
-  function finishAuth(nextUser: User, redirect?: Page) {
+  function finishAuth(nextUser: User, redirect?: Page, nextProfileTab?: ProfileTab) {
     setUser(nextUser);
     setAuthOpen(false);
     setAuthPassword("");
     setAuthError("");
+    setAuthFieldErrors({});
     resetSignup();
     const target = pendingPage.current ?? redirect;
     pendingPage.current = null;
     if (target) {
+      if (target === "profile") setProfileTab(nextProfileTab ?? "account");
       setPage(target);
       window.scrollTo({ top: 0 });
     }
@@ -395,18 +436,22 @@ function App() {
   async function authenticate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const identifier = String(form.get("identifier") ?? "").trim();
+    const password = String(form.get("password") ?? "");
+    const errors: Record<string, string> = {};
+    if (!identifier) errors.identifier = "Enter your phone number or email.";
+    if (!password) errors.password = "Enter your password.";
+    setAuthFieldErrors(errors);
     setAuthError("");
+    if (Object.keys(errors).length) return;
     setAuthLoading(true);
     try {
       const body = await api("/auth/login", {
         method: "POST",
-        body: JSON.stringify({
-          identifier: form.get("identifier"),
-          password: form.get("password"),
-        }),
+        body: JSON.stringify({ identifier, password }),
       });
       finishAuth(body.user);
-      setMessage("Signed in.");
+      setMessage("Signed in. Welcome back.");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed");
     } finally {
@@ -415,8 +460,13 @@ function App() {
   }
 
   async function sendSignupCode() {
-    if (!validSignupPhone) return;
+    if (!validSignupPhone) {
+      setAuthFieldErrors((current) => ({ ...current, phone: "Enter a valid 10-digit mobile number starting with 6 or 9." }));
+      return;
+    }
+    clearAuthFieldError("phone");
     setAuthError("");
+    setOtpError("");
     setAuthLoading(true);
     try {
       const body = await api("/auth/signup-otp", {
@@ -428,7 +478,7 @@ function App() {
       setSignupCode("");
       setVerifiedSignupPhone("");
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : "Could not send verification code");
+      setAuthFieldErrors((current) => ({ ...current, phone: error instanceof Error ? error.message : "Could not send verification code. Try again." }));
     } finally {
       setAuthLoading(false);
     }
@@ -436,6 +486,11 @@ function App() {
 
   async function verifySignup() {
     if (!otpChallenge) return;
+    if (signupCode.length !== 6) {
+      setOtpError("Enter the 6-digit code sent to your mobile number.");
+      return;
+    }
+    setOtpError("");
     setAuthError("");
     setAuthLoading(true);
     try {
@@ -444,8 +499,9 @@ function App() {
         body: JSON.stringify({ challenge_id: otpChallenge.challenge_id, code: signupCode }),
       });
       setVerifiedSignupPhone(signupPhone);
+      clearAuthFieldError("phone");
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : "Phone verification failed");
+      setOtpError(error instanceof Error ? error.message : "Phone verification failed. Try again.");
     } finally {
       setAuthLoading(false);
     }
@@ -453,6 +509,7 @@ function App() {
 
   async function resendSignupCode() {
     if (!otpChallenge) return;
+    setOtpError("");
     setAuthError("");
     setAuthLoading(true);
     try {
@@ -464,7 +521,7 @@ function App() {
       setSignupCode("");
       setVerifiedSignupPhone("");
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : "Could not resend code");
+      setOtpError(error instanceof Error ? error.message : "Could not resend the code. Try again.");
     } finally {
       setAuthLoading(false);
     }
@@ -472,8 +529,17 @@ function App() {
 
   async function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!otpChallenge || !signupReady) return;
+    const errors: Record<string, string> = {};
+    if (signupName.trim().length < 2) errors.name = "Enter your full name (at least 2 characters).";
+    if (!validSignupPhone) errors.phone = "Enter a valid 10-digit mobile number starting with 6 or 9.";
+    else if (!otpChallenge) errors.phone = "Send an OTP to your mobile number, then verify it.";
+    else if (verifiedSignupPhone !== signupPhone) errors.phone = "Verify your mobile number with the 6-digit code to continue.";
+    if (signupCompany.trim().length < 2) errors.company = "Enter your company name (at least 2 characters).";
+    if (!validSignupEmail) errors.email = "Enter a valid email address, or leave this field empty.";
+    if (!validSignupPassword) errors.password = "Your password must meet all four requirements below.";
+    setAuthFieldErrors(errors);
     setAuthError("");
+    if (Object.keys(errors).length || !otpChallenge || !signupReady) return;
     setAuthLoading(true);
     try {
       const body = await api("/auth/register", {
@@ -487,8 +553,8 @@ function App() {
           company: signupCompany.trim(),
         }),
       });
-      finishAuth(body.user, signupWantsDriver ? "profile" : undefined);
-      setMessage(signupWantsDriver ? "Account created. Complete your driver setup in Profile." : "Account created. Welcome to CommuteCircle.");
+      finishAuth(body.user, signupWantsDriver ? "profile" : undefined, signupWantsDriver ? "workplace" : undefined);
+      setMessage(signupWantsDriver ? "Account created. Verify your work email to finish driver setup." : "Account created. Welcome to CommuteCircle.");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not create account");
     } finally {
@@ -508,7 +574,8 @@ function App() {
     setSearchPreset(null);
     setMobileMenuOpen(false);
     setUserMenuOpen(false);
-    setNotice(logoutError ? { text: logoutError, tone: "error" } : null);
+    if (logoutError) setMessage(logoutError, "error");
+    else setMessage("Signed out. See you soon.");
   }
 
   function navigate(next: Page, preset?: SearchPreset) {
@@ -521,6 +588,7 @@ function App() {
     }
     setNotice(null);
     if (next === "find") setSearchPreset(preset ?? null);
+    if (next === "profile") setProfileTab("account");
     setPage(next);
     window.scrollTo({ top: 0 });
   }
@@ -565,7 +633,7 @@ function App() {
                 </button>
                 {userMenuOpen && <>
                   <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
-                  <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-64 rounded-2xl border border-[#e2e9e3] bg-white p-2 text-[#172b23] shadow-2xl">
+                  <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-64 max-w-[calc(100vw-1rem)] rounded-2xl border border-[#e2e9e3] bg-white p-2 text-[#172b23] shadow-2xl">
                     <div className="border-b border-[#edf1ee] px-3 pb-2.5 pt-1.5">
                       <p className="truncate text-sm font-extrabold">{user.name}</p>
                       <p className="truncate text-xs text-[#65766c]">{user.email || user.phone || "CommuteCircle member"}</p>
@@ -607,9 +675,11 @@ function App() {
         </div>}
       </header>
 
-      {notice && <div className="mx-auto mt-4 w-full max-w-7xl px-4 sm:px-6">
-        <div role={notice.tone === "error" ? "alert" : "status"} className={`flex items-start justify-between gap-4 rounded-xl border px-4 py-3 text-sm shadow-sm ${notice.tone === "error" ? "border-rose-200 bg-rose-50 text-rose-900" : notice.tone === "info" ? "border-sky-200 bg-sky-50 text-sky-900" : "border-[#cce8d6] bg-[#edfaf1] text-[#145b3b]"}`}>
-          <span>{notice.text}</span><button aria-label="Dismiss message" onClick={() => setNotice(null)} className="shrink-0 rounded px-2 font-bold opacity-70 hover:opacity-100">×</button>
+      {notice && <div className="toast-viewport">
+        <div key={notice.id} role={notice.tone === "error" ? "alert" : "status"} className={`toast ${notice.tone === "error" ? "toast-error" : notice.tone === "info" ? "toast-info" : "toast-success"}`}>
+          <span className="toast-icon" aria-hidden="true"><Icon name={notice.tone === "error" ? "alert" : notice.tone === "info" ? "bell" : "check"} className="h-4 w-4" /></span>
+          <span className="min-w-0 flex-1 text-sm font-semibold leading-5">{notice.text}</span>
+          <button type="button" aria-label="Dismiss message" onClick={() => setNotice(null)} className="-my-1 grid h-9 w-9 shrink-0 place-items-center rounded-lg opacity-70 transition hover:bg-black/5 hover:opacity-100"><Icon name="close" className="h-4 w-4" /></button>
         </div>
       </div>}
 
@@ -617,7 +687,7 @@ function App() {
       {page === "find" && <FindRide user={user} setMessage={setMessage} navigate={navigate} openAuth={openAuth} preset={searchPreset} />}
       {page === "offer" && <OfferRide user={user} setMessage={setMessage} navigate={navigate} />}
       {page === "dashboard" && <Dashboard setMessage={setMessage} navigate={navigate} />}
-      {page === "profile" && <Profile user={user} setUser={setUser} setMessage={setMessage} />}
+      {page === "profile" && <Profile user={user} setUser={setUser} setMessage={setMessage} initialTab={profileTab} />}
       {page === "admin" && <Admin setMessage={setMessage} />}
 
       <footer className="site-footer mt-auto bg-[#10291f] text-white">
@@ -651,26 +721,29 @@ function App() {
 
       {authOpen && (
         <div className="fixed inset-0 z-50 grid items-start overflow-y-auto bg-slate-950/60 px-4 py-4 backdrop-blur-sm sm:place-items-center sm:py-8" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAuth(); }}>
-          <form role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title" onSubmit={authMode === "register" ? createAccount : authenticate} className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl sm:p-8">
-            <div className="mb-6 flex items-center justify-between">
+          <form noValidate role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title" onSubmit={authMode === "register" ? createAccount : authenticate} className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl sm:p-8">
+            <div className="mb-6 flex items-center justify-between gap-3">
               <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">CommuteCircle</p><h2 id="auth-dialog-title" className="mt-2 text-2xl font-bold">{authMode === "login" ? "Welcome back" : "Create your account"}</h2></div>
-              <button type="button" aria-label="Close dialog" onClick={closeAuth} className="grid h-10 w-10 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Icon name="close" /></button>
+              <button type="button" aria-label="Close dialog" onClick={closeAuth} className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Icon name="close" /></button>
             </div>
             <div className="segmented mb-5 grid w-full grid-cols-2" role="tablist" aria-label="Account access">
               <button type="button" role="tab" aria-selected={authMode === "login"} onClick={() => { if (authMode !== "login") openAuth("login"); }} className={`segmented-item justify-center ${authMode === "login" ? "segmented-item-active" : ""}`}>Sign in</button>
               <button type="button" role="tab" aria-selected={authMode === "register"} onClick={() => { if (authMode !== "register") openAuth("register"); }} className={`segmented-item justify-center ${authMode === "register" ? "segmented-item-active" : ""}`}>Create account</button>
             </div>
-            {authError && <p role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{authError}</p>}
+            {authError && <p role="alert" className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800"><Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0" />{authError}</p>}
             {authMode === "register" && <>
               <label className="block text-sm font-semibold">Full name
-                <input name="name" autoComplete="name" autoFocus required minLength={2} value={signupName} onChange={(event) => setSignupName(event.target.value)} className="input mt-2" />
+                <input name="name" autoComplete="name" autoFocus aria-invalid={!!authFieldErrors.name} aria-describedby={authFieldErrors.name ? "signup-name-error" : undefined} value={signupName} onChange={(event) => { setSignupName(event.target.value); clearAuthFieldError("name"); }} placeholder="Your full name" className={`input mt-2 ${authFieldErrors.name ? "input-error" : ""}`} />
               </label>
+              <FieldError id="signup-name-error" message={authFieldErrors.name} />
               <label className="mt-4 block text-sm font-semibold">Mobile number
-                <div className="input mt-2 flex items-center gap-3">
+                <div className={`input mt-2 flex items-center gap-3 ${authFieldErrors.phone ? "input-error" : ""}`}>
                   <span className="border-r border-slate-200 pr-3 text-slate-600">+91</span>
-                  <input name="phone" type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="10-digit mobile number" pattern="[6-9][0-9]{9}" maxLength={10} required value={signupPhone} onChange={(event) => {
+                  <input name="phone" type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="10-digit mobile number" maxLength={10} aria-label="10-digit mobile number" aria-invalid={!!authFieldErrors.phone} aria-describedby={authFieldErrors.phone ? "signup-phone-error" : undefined} value={signupPhone} onChange={(event) => {
                     const phone = event.target.value.replace(/\D/g, "").slice(0, 10);
                     setSignupPhone(phone);
+                    clearAuthFieldError("phone");
+                    setOtpError("");
                     if (phone !== signupPhone) {
                       setOtpChallenge(null);
                       setResendSeconds(0);
@@ -681,31 +754,35 @@ function App() {
                 </div>
                 <span className="mt-1 block text-xs font-normal text-slate-500">Enter your 10-digit Indian mobile number. We’ll send a verification code by SMS.</span>
               </label>
-              <button type="button" disabled={!validSignupPhone || authLoading || !!otpChallenge} onClick={sendSignupCode} className="btn btn-soft btn-sm mt-3">
-                {authLoading ? "Please wait..." : otpChallenge ? "OTP sent" : "Send OTP"}
+              <FieldError id="signup-phone-error" message={authFieldErrors.phone} />
+              <button type="button" disabled={authLoading || !!otpChallenge} onClick={sendSignupCode} className="btn btn-soft btn-sm mt-3">
+                {otpChallenge ? "OTP sent" : authLoading ? "Sending OTP..." : "Send OTP"}
               </button>
               {otpChallenge && <>
                 {verifiedSignupPhone === signupPhone ? <p role="status" className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800"><Icon name="check" className="h-4 w-4" />Mobile number verified</p> : <>
                   <p className="mt-3 text-sm text-slate-600">Enter the 6-digit code sent to +91 {signupPhone}. It expires in 5 minutes.</p>
                   {otpChallenge.dev_code && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">Local development code: <strong>{otpChallenge.dev_code}</strong></p>}
                   <div className="mt-3 flex gap-2">
-                    <input name="signup-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={signupCode} onChange={(event) => setSignupCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" aria-label="SMS verification code" className="input min-w-0 text-center tracking-[0.3em]" />
-                    <button type="button" disabled={signupCode.length !== 6 || authLoading} onClick={verifySignup} className="btn btn-emerald btn-sm shrink-0">
+                    <input name="signup-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={signupCode} onChange={(event) => { setSignupCode(event.target.value.replace(/\D/g, "").slice(0, 6)); setOtpError(""); }} placeholder="6-digit code" aria-label="SMS verification code" aria-invalid={!!otpError} aria-describedby={otpError ? "signup-otp-error" : undefined} className={`input min-w-0 text-center tracking-[0.3em] ${otpError ? "input-error" : ""}`} />
+                    <button type="button" disabled={authLoading || signupCode.length !== 6} onClick={verifySignup} className="btn btn-emerald btn-sm shrink-0">
                       {authLoading ? "Verifying..." : "Verify OTP"}
                     </button>
                   </div>
-                  <button type="button" disabled={authLoading || resendSeconds > 0} onClick={resendSignupCode} className="mt-3 text-sm font-semibold text-emerald-700 disabled:opacity-50">{resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : "Resend OTP"}</button>
+                  <FieldError id="signup-otp-error" message={otpError} />
+                  <button type="button" disabled={authLoading || resendSeconds > 0} onClick={resendSignupCode} className="mt-3 min-h-10 text-sm font-semibold text-emerald-700 disabled:opacity-50">{resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : "Resend OTP"}</button>
                 </>}
               </>}
               <label className="mt-4 block text-sm font-semibold">Company
-                <input name="company" required minLength={2} maxLength={160} list="signup-companies" autoComplete="organization" value={signupCompany} onChange={(event) => setSignupCompany(event.target.value)} placeholder="Select your company or type its name" className="input mt-2" />
+                <input name="company" list="signup-companies" autoComplete="organization" aria-invalid={!!authFieldErrors.company} aria-describedby={authFieldErrors.company ? "signup-company-error" : undefined} value={signupCompany} onChange={(event) => { setSignupCompany(event.target.value); clearAuthFieldError("company"); }} placeholder="Select your company or type its name" className={`input mt-2 ${authFieldErrors.company ? "input-error" : ""}`} />
                 <datalist id="signup-companies">{companies.map((company) => <option key={company.name} value={company.name} />)}</datalist>
                 <span className="mt-1 block text-xs font-normal text-slate-500">Choose from the list or type your company name. Drivers must verify their work email.</span>
               </label>
+              <FieldError id="signup-company-error" message={authFieldErrors.company} />
               <label className="mt-4 block text-sm font-semibold">Email address <span className="font-normal text-slate-500">(optional)</span>
-                <input name="email" type="email" autoComplete="email" value={signupEmail} onChange={(event) => setSignupEmail(event.target.value)} className="input mt-2" />
+                <input name="email" type="email" autoComplete="email" inputMode="email" aria-invalid={!!authFieldErrors.email} aria-describedby={authFieldErrors.email ? "signup-email-error" : undefined} value={signupEmail} onChange={(event) => { setSignupEmail(event.target.value); clearAuthFieldError("email"); }} placeholder="name@example.com" className={`input mt-2 ${authFieldErrors.email ? "input-error" : ""}`} />
                 <span className="mt-1 block text-xs font-normal text-slate-500">You can add an email later. Email verification is optional.</span>
               </label>
+              <FieldError id="signup-email-error" message={authFieldErrors.email} />
               <label className="mt-4 flex items-start gap-3 rounded-xl border border-[#dce6df] bg-[#f7faf8] p-3 text-sm font-semibold">
                 <input type="checkbox" checked={signupWantsDriver} onChange={(event) => setSignupWantsDriver(event.target.checked)} className="mt-0.5 h-4 w-4 accent-[#16845c]" />
                 <span>I also want to offer rides as a driver
@@ -713,20 +790,26 @@ function App() {
                 </span>
               </label>
             </>}
-            {authMode === "login" && <label className="block text-sm font-semibold">Phone number or email<input name="identifier" autoComplete="username" autoFocus required className="input mt-2" /></label>}
+            {authMode === "login" && <>
+              <label className="block text-sm font-semibold">Phone number or email
+                <input name="identifier" autoComplete="username" autoFocus aria-invalid={!!authFieldErrors.identifier} aria-describedby={authFieldErrors.identifier ? "login-identifier-error" : undefined} onChange={() => clearAuthFieldError("identifier")} placeholder="e.g. 9876543210 or name@company.com" className={`input mt-2 ${authFieldErrors.identifier ? "input-error" : ""}`} />
+              </label>
+              <FieldError id="login-identifier-error" message={authFieldErrors.identifier} />
+            </>}
             <label className="mt-4 block text-sm font-semibold">Password
               <span className="relative mt-2 block">
-                <input name="password" type={showPassword ? "text" : "password"} autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} maxLength={128} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input pr-16" />
-                <button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2.5 py-1 text-xs font-bold text-[#126b4b] transition hover:bg-[#eef7f1]">{showPassword ? "Hide" : "Show"}</button>
+                <input name="password" type={showPassword ? "text" : "password"} autoComplete={authMode === "login" ? "current-password" : "new-password"} maxLength={128} required aria-invalid={!!authFieldErrors.password} aria-describedby={authFieldErrors.password ? "auth-password-error" : undefined} value={authPassword} onChange={(event) => { setAuthPassword(event.target.value); clearAuthFieldError("password"); }} className={`input pr-16 ${authFieldErrors.password ? "input-error" : ""}`} />
+                <button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute right-2 top-1/2 min-h-9 -translate-y-1/2 rounded-lg px-2.5 py-1 text-xs font-bold text-[#126b4b] transition hover:bg-[#eef7f1]">{showPassword ? "Hide" : "Show"}</button>
               </span>
             </label>
+            <FieldError id="auth-password-error" message={authFieldErrors.password} />
             {authMode === "register" && <ul aria-label="Password requirements" aria-live="polite" className="mt-2 grid gap-1 text-xs">
               {passwordRequirements.map((requirement) => <li key={requirement.label} className={requirement.met ? "font-medium text-emerald-700" : "text-slate-500"}>
                 <span aria-hidden="true" className="mr-2">{requirement.met ? "✓" : "○"}</span>{requirement.label}
               </li>)}
             </ul>}
-            <button disabled={authLoading || (authMode === "register" && !signupReady)} className="btn btn-emerald mt-6 w-full py-3">
-              {authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}
+            <button disabled={authLoading} className="btn btn-emerald mt-6 w-full py-3">
+              {authLoading ? (authMode === "login" ? "Signing in..." : "Creating account...") : authMode === "login" ? "Sign in" : "Create account"}
             </button>
             {authMode === "register" && <p className="mt-4 text-center text-xs leading-5 text-slate-500">You will add your vehicle and driving licence after signup. Workplace verification is needed before you book or offer rides.</p>}
           </form>
@@ -910,6 +993,7 @@ function LocationInput({
   onChange,
   required = false,
   placeholder = "Choose or type a place",
+  error,
 }: {
   name: string;
   label: string;
@@ -917,6 +1001,7 @@ function LocationInput({
   onChange: (value: string) => void;
   required?: boolean;
   placeholder?: string;
+  error?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -945,6 +1030,8 @@ function LocationInput({
         aria-expanded={open}
         aria-controls={listId}
         aria-activedescendant={open && options[activeIndex] ? `${name}-option-${activeIndex}` : undefined}
+        aria-invalid={!!error}
+        aria-describedby={error ? `${name}-error` : undefined}
         onFocus={() => { setOpen(true); setActiveIndex(0); }}
         onBlur={() => window.setTimeout(() => setOpen(false), 120)}
         onKeyDown={(event) => {
@@ -965,8 +1052,9 @@ function LocationInput({
         }}
         onChange={(event) => { onChange(event.target.value); setActiveIndex(0); }}
         placeholder={placeholder}
-        className="input"
+        className={`input ${error ? "input-error" : ""}`}
       />
+      <FieldError id={`${name}-error`} message={error} />
       {open && <div id={listId} role="listbox" aria-label={`${label} places`} className="absolute inset-x-0 top-full z-30 mt-2 max-h-72 overflow-y-auto rounded-xl border border-[#dce6df] bg-white p-2 shadow-xl">
         {matches.length ? matches.map((group) => <div key={group.city}>
           <p className="px-3 pb-1 pt-2 text-[11px] font-bold uppercase tracking-wider text-[#819087]">{group.city}</p>
@@ -990,11 +1078,12 @@ function LocationInput({
   );
 }
 
-function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
+function VehicleFields({ idPrefix, value, onChange, licenseNumberSet, errors = {} }: {
   idPrefix: string;
   value: VehicleDetails;
   onChange: (patch: Partial<VehicleDetails>) => void;
   licenseNumberSet?: boolean;
+  errors?: Partial<Record<keyof VehicleDetails, string>>;
 }) {
   const makes = Object.keys(vehicleBrands[value.vehicle_type] ?? {});
   const listedBrand = makes.find((brand) => brand.toLowerCase() === value.make.trim().toLowerCase());
@@ -1017,41 +1106,45 @@ function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
         <input
           name="make"
           list={`${idPrefix}-makes`}
-          required
-          minLength={2}
           maxLength={80}
           value={value.make}
+          aria-invalid={!!errors.make}
+          aria-describedby={errors.make ? `${idPrefix}-make-error` : undefined}
           onChange={(event) => onChange({ make: event.target.value })}
           placeholder="Select a brand or type it"
-          className="input mt-2"
+          className={`input mt-2 ${errors.make ? "input-error" : ""}`}
         />
         <datalist id={`${idPrefix}-makes`}>{makes.map((make) => <option key={make} value={make} />)}</datalist>
         <span className="mt-1 block text-xs font-normal text-slate-500">
           {value.vehicle_type === "two_wheeler" ? "Choose a bike or scooter company, or type another one." : "Choose a car company, or type another one."}
         </span>
+        <FieldError id={`${idPrefix}-make-error`} message={errors.make} />
       </label>
       <label className="block text-sm font-semibold">Model
         <input
           name="model"
           list={`${idPrefix}-models`}
-          required
           maxLength={120}
           value={value.model}
+          aria-invalid={!!errors.model}
+          aria-describedby={errors.model ? `${idPrefix}-model-error` : undefined}
           onChange={(event) => onChange({ model: event.target.value })}
           placeholder={value.make.trim() ? `Select or type a ${listedBrand ?? value.make.trim()} model` : "Type the brand first"}
-          className="input mt-2"
+          className={`input mt-2 ${errors.model ? "input-error" : ""}`}
         />
         <datalist id={`${idPrefix}-models`}>{models.map((model) => <option key={model} value={model} />)}</datalist>
         <span className="mt-1 block text-xs font-normal text-slate-500">
           {models.length ? `${models.length} ${listedBrand} models listed. You can also type another model.` : "Type the model name. Suggestions show for listed brands."}
         </span>
+        <FieldError id={`${idPrefix}-model-error`} message={errors.model} />
       </label>
       <label className="block text-sm font-semibold">Colour <span className="font-normal text-slate-500">(optional)</span>
         <input name="color" maxLength={40} value={value.color} onChange={(event) => onChange({ color: event.target.value })} placeholder="e.g. Pearl White" className="input mt-2" />
       </label>
       <label className="block text-sm font-semibold">Registration number
-        <input name="registration_number" required minLength={7} maxLength={15} value={value.registration_number} onChange={(event) => onChange({ registration_number: event.target.value.toUpperCase() })} placeholder="e.g. DL 3C AB 1234" autoCapitalize="characters" className="input mt-2 uppercase" />
+        <input name="registration_number" maxLength={15} value={value.registration_number} aria-invalid={!!errors.registration_number} aria-describedby={errors.registration_number ? `${idPrefix}-reg-error` : undefined} onChange={(event) => onChange({ registration_number: event.target.value.toUpperCase() })} placeholder="e.g. DL 3C AB 1234" autoCapitalize="characters" className={`input mt-2 uppercase ${errors.registration_number ? "input-error" : ""}`} />
         <span className="mt-1 block text-xs font-normal text-slate-500">Use the number on your vehicle RC.</span>
+        <FieldError id={`${idPrefix}-reg-error`} message={errors.registration_number} />
       </label>
       <label className="block text-sm font-semibold">Passenger seats
         <select name="capacity" value={value.capacity} onChange={(event) => onChange({ capacity: Number(event.target.value) })} className="input mt-2">
@@ -1060,12 +1153,14 @@ function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
         <span className="mt-1 block text-xs font-normal text-slate-500">Two-wheelers allow 2 seats. Four-wheelers allow 4, 6, or 7.</span>
       </label>
       <label className="block text-sm font-semibold">Driving licence number
-        <input name="license_number" required={!licenseNumberSet} minLength={licenseNumberSet ? undefined : 12} maxLength={20} value={value.license_number} onChange={(event) => onChange({ license_number: event.target.value.toUpperCase() })} placeholder={licenseNumberSet ? "Leave blank to keep current number" : "e.g. DL1420110012345"} autoCapitalize="characters" className="input mt-2 uppercase" />
+        <input name="license_number" maxLength={20} value={value.license_number} aria-invalid={!!errors.license_number} aria-describedby={errors.license_number ? `${idPrefix}-licence-error` : undefined} onChange={(event) => onChange({ license_number: event.target.value.toUpperCase() })} placeholder={licenseNumberSet ? "Leave blank to keep current number" : "e.g. DL1420110012345"} autoCapitalize="characters" className={`input mt-2 uppercase ${errors.license_number ? "input-error" : ""}`} />
         <span className="mt-1 block text-xs font-normal text-slate-500">{licenseNumberSet ? "A licence number is already saved. Leave blank to keep it." : "We store only a secure one-way hash. One licence can be used on one account."}</span>
+        <FieldError id={`${idPrefix}-licence-error`} message={errors.license_number} />
       </label>
       <label className="block text-sm font-semibold">Licence expiry date
-        <input name="license_expiry" type="date" min={todayLocal()} required value={value.license_expiry} onChange={(event) => onChange({ license_expiry: event.target.value })} className="input mt-2" />
+        <input name="license_expiry" type="date" min={todayLocal()} value={value.license_expiry} aria-invalid={!!errors.license_expiry} aria-describedby={errors.license_expiry ? `${idPrefix}-expiry-error` : undefined} onChange={(event) => onChange({ license_expiry: event.target.value })} className={`input mt-2 ${errors.license_expiry ? "input-error" : ""}`} />
         <span className="mt-1 block text-xs font-normal text-slate-500">Your licence must be valid on your travel dates.</span>
+        <FieldError id={`${idPrefix}-expiry-error`} message={errors.license_expiry} />
       </label>
     </div>
   );
@@ -1128,6 +1223,9 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
   const [favouriteRoutes, setFavouriteRoutes] = useState<FavouriteRoute[]>([]);
   const [savingFavourite, setSavingFavourite] = useState(false);
+  const [savingSearch, setSavingSearch] = useState(false);
+  const [bookingRideId, setBookingRideId] = useState<number | null>(null);
+  const [rideErrors, setRideErrors] = useState<{ origin?: string; destination?: string }>({});
   const visibleRides = useMemo(() => {
     const filtered = rides.filter((ride) => {
       if (vehicleFilter === "all") return true;
@@ -1165,6 +1263,13 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
     if (!user) return;
     api("/saved-searches").then((rows) => { if (active) setSavedSearches(rows); }).catch(() => undefined);
     api("/favourite-routes").then((rows) => { if (active) setFavouriteRoutes(rows); }).catch(() => undefined);
+    api("/dashboard").then((result) => {
+      if (!active) return;
+      const activeRideIds = ((result.bookings ?? []) as { status: string; ride: Ride }[])
+        .filter((booking) => ["requested", "accepted"].includes(booking.status))
+        .map((booking) => booking.ride.id);
+      if (activeRideIds.length) setRequestedRideIds((ids) => Array.from(new Set([...ids, ...activeRideIds])));
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [user]);
 
@@ -1173,7 +1278,6 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
     setLoading(true);
     try {
       setRides(await api(`/rides${params.size ? `?${params}` : ""}`));
-      setRequestedRideIds([]);
       setSelectedRideId(null);
       setHasSearched(params.size > 0);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Search failed", "error"); }
@@ -1182,10 +1286,16 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
 
   async function search(event: FormEvent) {
     event.preventDefault();
-    if (filters.origin.trim().toLowerCase() === filters.destination.trim().toLowerCase()) {
-      setMessage("Choose different pickup and destination places.", "error");
-      return;
+    const origin = filters.origin.trim();
+    const destination = filters.destination.trim();
+    const errors: { origin?: string; destination?: string } = {};
+    if (origin.length < 2) errors.origin = "Enter a pickup place (at least 2 characters).";
+    if (destination.length < 2) errors.destination = "Enter a destination place (at least 2 characters).";
+    if (!errors.origin && !errors.destination && origin.toLowerCase() === destination.toLowerCase()) {
+      errors.destination = "Choose a different destination from the pickup place.";
     }
+    setRideErrors(errors);
+    if (Object.keys(errors).length) return;
     await runSearch(filters);
   }
 
@@ -1218,10 +1328,12 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
 
   async function saveSearch() {
     if (!user) { openAuth("login"); return; }
+    if (savingSearch) return;
     if (!filters.origin.trim() && !filters.destination.trim()) {
       setMessage("Add a pickup place or a destination to save this search.", "error");
       return;
     }
+    setSavingSearch(true);
     try {
       const created = await api("/saved-searches", {
         method: "POST",
@@ -1236,6 +1348,7 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
       setSavedSearches((rows) => [created, ...rows]);
       setMessage("Search saved. Open it any time from this page.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save this search", "error"); }
+    finally { setSavingSearch(false); }
   }
 
   async function removeSavedSearch(id: number) {
@@ -1280,11 +1393,21 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
       navigate("profile");
       return;
     }
+    if (bookingRideId !== null) return;
+    setBookingRideId(id);
     try {
       await api(`/rides/${id}/book`, { method: "POST" });
-      setRequestedRideIds((ids) => [...ids, id]);
-      setMessage("Booking request submitted. The driver will review your request.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Booking failed", "error"); }
+      setRequestedRideIds((ids) => (ids.includes(id) ? ids : [...ids, id]));
+      setMessage("Booking request sent. The driver will review your request.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Booking failed";
+      if (/already have an active booking/i.test(message)) {
+        setRequestedRideIds((ids) => (ids.includes(id) ? ids : [...ids, id]));
+        setMessage("You already have an active request for this ride.", "info");
+      } else {
+        setMessage(message, "error");
+      }
+    } finally { setBookingRideId(null); }
   }
 
   function clearFilters() {
@@ -1302,9 +1425,9 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
       <p className="eyebrow">Delhi NCR rides</p>
       <h1 className="page-title">Find your ride</h1>
       <p className="mt-2 max-w-2xl text-[#64766c]">Choose a popular Delhi NCR pickup and destination, or type another place.</p>
-      <form onSubmit={search} className="card mt-7 grid gap-4 p-5 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]">
-        <LocationInput name="origin" label="From" value={filters.origin} onChange={(origin) => setFilters({ ...filters, origin })} required />
-        <LocationInput name="destination" label="To" value={filters.destination} onChange={(destination) => setFilters({ ...filters, destination })} required />
+      <form onSubmit={search} noValidate className="card mt-7 grid gap-4 p-5 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]">
+        <LocationInput name="origin" label="From" value={filters.origin} error={rideErrors.origin} onChange={(origin) => { setFilters({ ...filters, origin }); setRideErrors((current) => ({ ...current, origin: undefined })); }} required />
+        <LocationInput name="destination" label="To" value={filters.destination} error={rideErrors.destination} onChange={(destination) => { setFilters({ ...filters, destination }); setRideErrors((current) => ({ ...current, destination: undefined })); }} required />
         <label className="text-sm font-semibold text-[#31443a]">Departure time
           <input className="input mt-2" type="datetime-local" min={localDateTimeMin()} value={filters.departure_time} onChange={(event) => setFilters({ ...filters, departure_time: event.target.value })} />
           <span className="mt-1 block text-xs font-normal text-[#7a8b82]">We show rides within 30 minutes of this time.</span>
@@ -1320,7 +1443,7 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
           <Icon name="map" className="h-4 w-4" />{showMore ? "Hide extra filters" : "More filters: date, time, price, seats"}
         </button>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => void saveSearch()} disabled={loading || (!filters.origin.trim() && !filters.destination.trim())} className="btn btn-outline btn-sm"><Icon name="bookmark" className="h-4 w-4" />Save this search</button>
+          <button type="button" onClick={() => void saveSearch()} disabled={loading || savingSearch} className="btn btn-outline btn-sm"><Icon name="bookmark" className="h-4 w-4" />{savingSearch ? "Saving..." : "Save this search"}</button>
           <button type="button" onClick={() => void toggleFavourite()} disabled={!routeReady || savingFavourite} aria-pressed={!!currentFavourite} className={`btn btn-sm ${currentFavourite ? "btn-soft" : "btn-outline"}`}><Icon name="heart" className="h-4 w-4" />{currentFavourite ? "Route in favourites" : "Save route"}</button>
         </div>
       </div>
@@ -1423,12 +1546,12 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
             />
           </div>}
           {selectedMapRide && <div className="mt-4" aria-live="polite">
-            <RideCard ride={selectedMapRide} user={user} requested={requestedRideIds.includes(selectedMapRide.id)} onBook={book} />
+            <RideCard ride={selectedMapRide} user={user} requested={requestedRideIds.includes(selectedMapRide.id)} busy={bookingRideId === selectedMapRide.id} onBook={book} />
           </div>}
         </div>}
 
         {!loading && visibleRides.length > 0 && view === "list" && <div className="grid gap-4 md:grid-cols-2">
-          {visibleRides.map((ride) => <RideCard key={ride.id} ride={ride} user={user} requested={requestedRideIds.includes(ride.id)} onBook={book} />)}
+          {visibleRides.map((ride) => <RideCard key={ride.id} ride={ride} user={user} requested={requestedRideIds.includes(ride.id)} busy={bookingRideId === ride.id} onBook={book} />)}
         </div>}
 
         {!loading && !visibleRides.length && <div className="empty-state">
@@ -1442,7 +1565,7 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
   );
 }
 
-function RideCard({ ride, user, requested, onBook }: { ride: Ride; user: User | null; requested: boolean; onBook: (id: number) => void }) {
+function RideCard({ ride, user, requested, busy, onBook }: { ride: Ride; user: User | null; requested: boolean; busy?: boolean; onBook: (id: number) => void }) {
   return (
     <article className="card ride-card flex flex-col p-5 sm:p-6">
       <div className="flex items-start justify-between gap-4">
@@ -1463,8 +1586,8 @@ function RideCard({ ride, user, requested, onBook }: { ride: Ride; user: User | 
       <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
       <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
         <p className="rounded-full bg-[#e8f4eb] px-3 py-1.5 text-sm font-extrabold text-[#126b4b]">{priceLabel(ride)}</p>
-        <button disabled={requested} onClick={() => onBook(ride.id)} className={`btn ${requested ? "btn-soft" : "btn-primary"}`}>
-          {requested ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
+        <button disabled={requested || busy} onClick={() => onBook(ride.id)} className={`btn ${requested ? "btn-soft" : "btn-primary"}`}>
+          {requested ? <><Icon name="check" className="h-4 w-4" />Request sent</> : busy ? "Requesting..." : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
         </button>
       </div>
     </article>
@@ -1488,6 +1611,9 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
   const [uploadingLicense, setUploadingLicense] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [step, setStep] = useState(1);
+  const [vehicleErrors, setVehicleErrors] = useState<Partial<Record<keyof VehicleDetails, string>>>({});
+  const [licenseError, setLicenseError] = useState("");
+  const [rideErrors, setRideErrors] = useState<Record<string, string>>({});
   const licenseFormRef = useRef<HTMLFormElement>(null);
   const publishFormRef = useRef<HTMLFormElement>(null);
 
@@ -1514,6 +1640,9 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
 
   async function saveVehicle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const validation = validateVehicleDetails(vehicleForm, vehicle?.license_number_set);
+    setVehicleErrors(validation);
+    if (Object.keys(validation).length) return;
     setSavingVehicle(true);
     try {
       const saved = await api("/profile/vehicle", {
@@ -1543,6 +1672,12 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
 
   async function uploadLicense(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const file = new FormData(event.currentTarget).get("file");
+    if (!(file instanceof File) || !file.size) {
+      setLicenseError("Choose your driving licence file (PDF, JPG, or PNG).");
+      return;
+    }
+    setLicenseError("");
     setUploadingLicense(true);
     try {
       const result = await api("/profile/vehicle/license", { method: "POST", body: new FormData(event.currentTarget) });
@@ -1550,7 +1685,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       licenseFormRef.current?.reset();
       setMessage("Driving licence submitted for admin review.");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not upload driving licence", "error");
+      setLicenseError(error instanceof Error ? error.message : "Could not upload driving licence");
     } finally {
       setUploadingLicense(false);
     }
@@ -1562,23 +1697,29 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (origin.trim().toLowerCase() === destination.trim().toLowerCase()) {
-      setMessage("Choose different pickup and destination places.", "error");
-      return;
+    const form = new FormData(event.currentTarget);
+    const departureTime = String(form.get("departure_time") ?? "");
+    const errors: Record<string, string> = {};
+    if (origin.trim().length < 2) errors.origin = "Enter a pickup place (at least 2 characters).";
+    if (destination.trim().length < 2) errors.destination = "Enter a destination place (at least 2 characters).";
+    if (!errors.origin && !errors.destination && origin.trim().toLowerCase() === destination.trim().toLowerCase()) {
+      errors.destination = "Choose a different destination from the pickup place.";
     }
-    if (recurrenceEnabled && !recurrenceDays.length) {
-      setMessage("Choose at least one weekday for your recurring ride.", "error");
-      return;
-    }
-    if (recurrenceEnabled && !recurrenceEnd) {
-      setMessage("Choose an end date for your recurring ride.", "error");
-      return;
-    }
+    if (!departureTime) errors.departure_time = "Choose the departure date and time.";
+    else if (new Date(departureTime).getTime() <= Date.now()) errors.departure_time = "Choose a departure time in the future.";
+    const maxSeats = vehicle?.capacity || 7;
+    if (!Number.isInteger(seats) || seats < 1 || seats > maxSeats) errors.seats = `Choose between 1 and ${maxSeats} seats.`;
     const price = Number(pricePerSeat);
     if (priceType === "paid" && (!Number.isInteger(price) || price < 1 || price > 5000)) {
-      setMessage("Enter a price per person between ₹1 and ₹5000, or choose a free ride.", "error");
-      return;
+      errors.price = "Enter a price per person between ₹1 and ₹5000, or choose a free ride.";
     }
+    if (recurrenceEnabled && !recurrenceDays.length) errors.recurrenceDays = "Choose at least one weekday for your recurring ride.";
+    if (recurrenceEnabled && !recurrenceEnd) errors.recurrenceEnd = "Choose an end date for your recurring ride.";
+    else if (recurrenceEnabled && departureTime && recurrenceEnd < departureTime.slice(0, 10)) {
+      errors.recurrenceEnd = "The end date cannot be before the departure date.";
+    }
+    setRideErrors(errors);
+    if (Object.keys(errors).length) return;
     setPublishing(true);
     try {
       const created = await api("/rides", {
@@ -1586,7 +1727,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
         body: JSON.stringify({
           origin,
           destination,
-          departure_time: new FormData(event.currentTarget).get("departure_time"),
+          departure_time: departureTime,
           seats,
           pickup_location: pickupLocation || null,
           recurrence_days: recurrenceEnabled ? recurrenceDays : [],
@@ -1595,7 +1736,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
           price_per_seat: priceType === "paid" ? price : null,
         }),
       });
-      setMessage(Array.isArray(created) && created.length > 1 ? `${created.length} rides published for your recurring schedule.` : "Ride offer published.");
+      setMessage(Array.isArray(created) && created.length > 1 ? `${created.length} rides published for your recurring schedule.` : "Ride offer published. Commuters can now find it.");
       publishFormRef.current?.reset();
       setOrigin("");
       setDestination("");
@@ -1605,6 +1746,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       setRecurrenceEnabled(false);
       setRecurrenceDays(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
       setRecurrenceEnd("");
+      setRideErrors({});
       setStep(1);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not publish ride", "error");
@@ -1672,8 +1814,14 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
           <VehicleFields
             idPrefix="offer-vehicle"
             value={vehicleForm}
+            errors={vehicleErrors}
             onChange={(patch) => {
               setVehicleForm((current) => ({ ...current, ...patch }));
+              setVehicleErrors((current) => {
+                const next = { ...current };
+                for (const key of Object.keys(patch) as (keyof VehicleDetails)[]) delete next[key];
+                return next;
+              });
               if (patch.capacity) setSeats((current) => Math.min(current, patch.capacity ?? current));
             }}
             licenseNumberSet={vehicle?.license_number_set}
@@ -1699,10 +1847,13 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
         </div>
         {!vehicle && <p className="mt-4 rounded-xl bg-[#f5f7f5] px-4 py-3 text-sm text-[#65766c]">Save your vehicle details before uploading a licence.</p>}
         {vehicle && licenseApproved && <p className="mt-4 flex items-center gap-2 rounded-xl bg-[#edf8f1] px-4 py-3 text-sm font-semibold text-[#146c49]"><Icon name="check" className="h-4 w-4" />Your driving licence is approved.</p>}
-        {vehicle && !licenseApproved && <form ref={licenseFormRef} onSubmit={uploadLicense} className="mt-4 flex flex-col gap-3 sm:flex-row">
-          <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required aria-label="Driving licence file" className="input flex-1" />
-          <button disabled={uploadingLicense} className="btn btn-emerald shrink-0">{uploadingLicense ? "Uploading..." : vehicle.license_status === "pending" ? "Replace licence" : "Submit for review"}</button>
-        </form>}
+        {vehicle && !licenseApproved && <>
+          <form ref={licenseFormRef} onSubmit={uploadLicense} noValidate className="mt-4 flex flex-col gap-3 sm:flex-row">
+            <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-label="Driving licence file" aria-invalid={!!licenseError} aria-describedby={licenseError ? "offer-license-error" : undefined} onChange={() => setLicenseError("")} className={`input flex-1 ${licenseError ? "input-error" : ""}`} />
+            <button disabled={uploadingLicense} className="btn btn-emerald shrink-0">{uploadingLicense ? "Uploading..." : vehicle.license_status === "pending" ? "Replace licence" : "Submit for review"}</button>
+          </form>
+          <FieldError id="offer-license-error" message={licenseError} />
+        </>}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#edf1ee] pt-4">
           <button type="button" onClick={() => setStep(1)} className="btn btn-outline btn-sm"><Icon name="arrowLeft" className="h-4 w-4" />Back to vehicle</button>
           <div className="flex flex-wrap items-center gap-3">
@@ -1720,14 +1871,24 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
             <p className="mt-1 text-sm text-[#65766c]">Tell commuters where you are going and when. You can repeat the ride on chosen weekdays.</p>
           </div>
         </div>
-        <form ref={publishFormRef} onSubmit={submit} className="mt-5 space-y-5">
+        <form ref={publishFormRef} onSubmit={submit} noValidate className="mt-5 space-y-5">
           <div className="grid gap-5 md:grid-cols-2">
-            <LocationInput name="origin" label="From" value={origin} onChange={setOrigin} required />
-            <LocationInput name="destination" label="To" value={destination} onChange={setDestination} required />
+            <LocationInput name="origin" label="From" value={origin} error={rideErrors.origin} onChange={(value) => { setOrigin(value); setRideErrors((current) => ({ ...current, origin: "" })); }} required />
+            <LocationInput name="destination" label="To" value={destination} error={rideErrors.destination} onChange={(value) => { setDestination(value); setRideErrors((current) => ({ ...current, destination: "" })); }} required />
           </div>
           <div className="grid gap-5 md:grid-cols-2">
-            <label className="text-sm font-semibold">Departure<input name="departure_time" type="datetime-local" min={localDateTimeMin()} required className="input mt-2" /></label>
-            <label className="text-sm font-semibold">Available seats<input name="seats" type="number" min={1} max={vehicle?.capacity || 7} value={seats} onChange={(event) => setSeats(Number(event.target.value))} required className="input mt-2" /></label>
+            <div>
+              <label htmlFor="offer-departure" className="text-sm font-semibold">Departure
+                <input id="offer-departure" name="departure_time" type="datetime-local" min={localDateTimeMin()} aria-invalid={!!rideErrors.departure_time} aria-describedby={rideErrors.departure_time ? "offer-departure-error" : undefined} onChange={() => setRideErrors((current) => ({ ...current, departure_time: "" }))} className={`input mt-2 ${rideErrors.departure_time ? "input-error" : ""}`} />
+              </label>
+              <FieldError id="offer-departure-error" message={rideErrors.departure_time} />
+            </div>
+            <div>
+              <label htmlFor="offer-seats" className="text-sm font-semibold">Available seats
+                <input id="offer-seats" name="seats" type="number" inputMode="numeric" min={1} max={vehicle?.capacity || 7} value={seats} aria-invalid={!!rideErrors.seats} aria-describedby={rideErrors.seats ? "offer-seats-error" : undefined} onChange={(event) => { setSeats(Number(event.target.value)); setRideErrors((current) => ({ ...current, seats: "" })); }} className={`input mt-2 ${rideErrors.seats ? "input-error" : ""}`} />
+              </label>
+              <FieldError id="offer-seats-error" message={rideErrors.seats} />
+            </div>
           </div>
           <fieldset className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
             <legend className="px-1 text-sm font-semibold">Ride fare per person</legend>
@@ -1735,9 +1896,10 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
               <button type="button" aria-pressed={priceType === "free"} onClick={() => setPriceType("free")} className="weekday-chip">Free ride</button>
               <button type="button" aria-pressed={priceType === "paid"} onClick={() => setPriceType("paid")} className="weekday-chip">Paid ride</button>
             </div>
-            {priceType === "paid" && <label className="mt-3 block max-w-xs text-sm font-semibold">Amount per person (₹)
-              <input name="price_per_seat" type="number" inputMode="numeric" min={1} max={5000} step={1} required value={pricePerSeat} onChange={(event) => setPricePerSeat(event.target.value.replace(/[^0-9]/g, "").slice(0, 4))} placeholder="e.g. 50" className="input mt-2 bg-white" />
-            </label>}
+            {priceType === "paid" && <><label className="mt-3 block max-w-xs text-sm font-semibold">Amount per person (₹)
+              <input name="price_per_seat" type="number" inputMode="numeric" min={1} max={5000} step={1} value={pricePerSeat} aria-invalid={!!rideErrors.price} aria-describedby={rideErrors.price ? "offer-price-error" : undefined} onChange={(event) => { setPricePerSeat(event.target.value.replace(/[^0-9]/g, "").slice(0, 4)); setRideErrors((current) => ({ ...current, price: "" })); }} placeholder="e.g. 50" className={`input mt-2 bg-white ${rideErrors.price ? "input-error" : ""}`} />
+            </label>
+            <FieldError id="offer-price-error" message={rideErrors.price} /></>}
             <p className="mt-2 text-xs text-slate-500">{priceType === "paid" ? "Commuters pay you directly. Use the ride chat to agree on the final amount." : "You will not ask commuters for money. Use the ride chat to agree on pickup and drop points."}</p>
           </fieldset>
           <LocationInput name="pickup_location" label="Pickup location (optional)" value={pickupLocation} onChange={setPickupLocation} placeholder="e.g. Near Botanical Garden Metro" />
@@ -1750,12 +1912,16 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-[#70837a]">Weekdays</p>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {weekDays.map((day) => <button key={day} type="button" aria-pressed={recurrenceDays.includes(day)} onClick={() => toggleDay(day)} className="weekday-chip">{day.slice(0, 3)}</button>)}
+                  {weekDays.map((day) => <button key={day} type="button" aria-pressed={recurrenceDays.includes(day)} onClick={() => { toggleDay(day); setRideErrors((current) => ({ ...current, recurrenceDays: "" })); }} className="weekday-chip">{day.slice(0, 3)}</button>)}
                 </div>
+                <FieldError id="offer-recurrence-days-error" message={rideErrors.recurrenceDays} />
               </div>
-              <label className="block text-sm font-semibold">Recurrence end date
-                <input name="recurrence_end" type="date" min={todayLocal()} required value={recurrenceEnd} onChange={(event) => setRecurrenceEnd(event.target.value)} className="input mt-2 bg-white" />
-              </label>
+              <div>
+                <label htmlFor="offer-recurrence-end" className="block text-sm font-semibold">Recurrence end date
+                  <input id="offer-recurrence-end" name="recurrence_end" type="date" min={todayLocal()} value={recurrenceEnd} aria-invalid={!!rideErrors.recurrenceEnd} aria-describedby={rideErrors.recurrenceEnd ? "offer-recurrence-end-error" : undefined} onChange={(event) => { setRecurrenceEnd(event.target.value); setRideErrors((current) => ({ ...current, recurrenceEnd: "" })); }} className={`input mt-2 bg-white ${rideErrors.recurrenceEnd ? "input-error" : ""}`} />
+                </label>
+                <FieldError id="offer-recurrence-end-error" message={rideErrors.recurrenceEnd} />
+              </div>
             </div>}
           </div>
           {profileLoaded && !canPublish && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Complete the requirements above and ask an administrator to approve them. <button type="button" onClick={() => navigate("profile")} className="font-bold underline underline-offset-2">Go to profile</button></p>}
@@ -1871,7 +2037,7 @@ function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
       </button>
       {open && <>
         <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-        <div className="absolute right-0 top-full z-50 mt-2 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-[#e2e9e3] bg-white text-[#172b23] shadow-2xl">
+        <div className="fixed inset-x-3 top-[4.5rem] z-50 overflow-hidden rounded-2xl border border-[#e2e9e3] bg-white text-[#172b23] shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[min(22rem,calc(100vw-1.5rem))]">
           <div className="flex items-center justify-between gap-2 border-b border-[#edf1ee] px-4 py-3">
             <p className="text-sm font-extrabold">Notifications</p>
             {unread > 0 && <button type="button" onClick={() => void markAll()} className="text-xs font-bold text-[#16845c] hover:underline">Mark all as read</button>}
@@ -2321,7 +2487,7 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
   );
 }
 
-function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (user: User) => void; setMessage: MessageHandler }) {
+function Profile({ user, setUser, setMessage, initialTab = "account" }: { user: User | null; setUser: (user: User) => void; setMessage: MessageHandler; initialTab?: ProfileTab }) {
   const [profile, setProfile] = useState<{
     profile: { preferred_time: string | null; phone: string | null; workplace_id: number | null; workplace_name: string | null; company: string | null } | null;
     vehicle: Vehicle | null;
@@ -2344,7 +2510,16 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   const [workplaceCode, setWorkplaceCode] = useState("");
   const [workplaceSending, setWorkplaceSending] = useState(false);
   const [workplaceVerifying, setWorkplaceVerifying] = useState(false);
-  const [tab, setTab] = useState<"account" | "workplace" | "driver">("account");
+  const [workplaceCodeError, setWorkplaceCodeError] = useState("");
+  const [workEmailError, setWorkEmailError] = useState("");
+  const [profileErrors, setProfileErrors] = useState<{ company?: string }>({});
+  const [photoError, setPhotoError] = useState("");
+  const [licenseError, setLicenseError] = useState("");
+  const [vehicleErrors, setVehicleErrors] = useState<Partial<Record<keyof VehicleDetails, string>>>({});
+  const [emailOtpSending, setEmailOtpSending] = useState(false);
+  const [emailOtpVerifying, setEmailOtpVerifying] = useState(false);
+  const [emailOtpError, setEmailOtpError] = useState("");
+  const [tab, setTab] = useState<ProfileTab>(initialTab);
   const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
   const licenseFormRef = useRef<HTMLFormElement>(null);
   const photoFormRef = useRef<HTMLFormElement>(null);
@@ -2373,7 +2548,12 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
     api("/workplaces").then(setWorkplaces).catch((error) => setMessage(error instanceof Error ? error.message : "Could not load workplaces", "error"));
   }, [setMessage]);
 
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
   function resetDriverForm() {
+    setVehicleErrors({});
     if (profile?.vehicle) {
       const saved = profile.vehicle;
       setVehicleForm({
@@ -2392,11 +2572,16 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const nextCompany = company.trim();
+    if (nextCompany.length < 2) {
+      setProfileErrors({ company: "Enter your company name (at least 2 characters)." });
+      return;
+    }
+    setProfileErrors({});
     setProfileSaving(true);
     const trimmedWorkplace = workplaceName.trim();
     const matchedWorkplace = workplaces.find((item) => item.name.toLowerCase() === trimmedWorkplace.toLowerCase());
     const selectedWorkplace = matchedWorkplace ? matchedWorkplace.id : null;
-    const nextCompany = company.trim();
     const previousCompany = profile?.profile?.company || "";
     try {
       const companyChanged = !!nextCompany && nextCompany.toLowerCase() !== previousCompany.toLowerCase() && !!user?.is_verified;
@@ -2414,18 +2599,25 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
 
   async function uploadPhoto(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const file = new FormData(event.currentTarget).get("file");
+    if (!(file instanceof File) || !file.size) {
+      setPhotoError("Choose a JPG, PNG, or WebP photo up to 2 MB.");
+      return;
+    }
+    setPhotoError("");
     setPhotoUploading(true);
     try {
       const result = await api("/profile/photo", { method: "POST", body: new FormData(event.currentTarget) });
       setUser(result.user);
       photoFormRef.current?.reset();
       setMessage("Profile photo updated.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not upload profile photo", "error"); }
+    } catch (error) { setPhotoError(error instanceof Error ? error.message : "Could not upload profile photo"); }
     finally { setPhotoUploading(false); }
   }
 
   async function removePhoto() {
     setPhotoUploading(true);
+    setPhotoError("");
     try {
       const result = await api("/profile/photo", { method: "DELETE" });
       setUser(result.user);
@@ -2437,21 +2629,33 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
 
   async function sendWorkEmailCode() {
     if (!company.trim() || company.trim().toLowerCase() !== (profile?.profile?.company || "").toLowerCase()) {
-      setMessage("Select your company in Commuter details and save it first.", "error");
+      setWorkEmailError("Select your company in Commuter details and save it first.");
       return;
     }
+    const email = workEmail.trim().toLowerCase();
+    if (!email || !EMAIL_PATTERN.test(email)) {
+      setWorkEmailError("Enter a valid work email address, for example name@company.com.");
+      return;
+    }
+    setWorkEmailError("");
     setWorkplaceSending(true);
     try {
-      const result = await api("/verification/email-otp", { method: "POST", body: JSON.stringify({ work_email: workEmail }) });
+      const result = await api("/verification/email-otp", { method: "POST", body: JSON.stringify({ work_email: email }) });
       setWorkplaceChallenge(result);
       setWorkplaceCode("");
-      setMessage("Verification code sent to your work email.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not send work email code", "error"); }
+      setWorkplaceCodeError("");
+      setMessage("Verification code sent to your work email.", "info");
+    } catch (error) { setWorkEmailError(error instanceof Error ? error.message : "Could not send work email code"); }
     finally { setWorkplaceSending(false); }
   }
 
   async function verifyWorkEmail() {
     if (!workplaceChallenge) return;
+    if (workplaceCode.length !== 6) {
+      setWorkplaceCodeError("Enter the 6-digit code sent to your work email.");
+      return;
+    }
+    setWorkplaceCodeError("");
     setWorkplaceVerifying(true);
     try {
       const result = await api("/verification/email-verify", { method: "POST", body: JSON.stringify({ challenge_id: workplaceChallenge.challenge_id, code: workplaceCode }) });
@@ -2460,12 +2664,15 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
       setWorkplaceChallenge(null);
       setWorkplaceCode("");
       setMessage(result.status === "approved" ? "Work email verified. Your workplace is verified." : "Work email confirmed. An administrator will review your company and verify your account.", result.status === "approved" ? "success" : "info");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not verify work email", "error"); }
+    } catch (error) { setWorkplaceCodeError(error instanceof Error ? error.message : "Could not verify work email"); }
     finally { setWorkplaceVerifying(false); }
   }
 
   async function vehicle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const validation = validateVehicleDetails(vehicleForm, profile?.vehicle?.license_number_set);
+    setVehicleErrors(validation);
+    if (Object.keys(validation).length) return;
     setVehicleSaving(true);
     try {
       const saved = await api("/profile/vehicle", { method: "PUT", body: JSON.stringify({
@@ -2493,36 +2700,54 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
 
   async function licenseUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const file = new FormData(event.currentTarget).get("file");
+    if (!(file instanceof File) || !file.size) {
+      setLicenseError("Choose your driving licence file (PDF, JPG, or PNG).");
+      return;
+    }
+    setLicenseError("");
     setLicenseUploading(true);
     try {
       const result = await api("/profile/vehicle/license", { method: "POST", body: new FormData(event.currentTarget) });
       setProfile((current) => current?.vehicle ? { ...current, vehicle: { ...current.vehicle, license_status: result.status, license_file_name: result.file_name } } : current);
       licenseFormRef.current?.reset();
       setMessage("Driving licence submitted for review.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not upload driving licence", "error"); }
+    } catch (error) { setLicenseError(error instanceof Error ? error.message : "Could not upload driving licence"); }
     finally { setLicenseUploading(false); }
   }
 
   async function requestEmailOtp() {
+    if (emailOtpSending) return;
+    setEmailOtpError("");
+    setEmailOtpSending(true);
     try {
       setEmailChallenge(await api("/auth/email-otp", { method: "POST" }));
-      setMessage("Email verification code sent.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not send email code", "error"); }
+      setMessage("Email verification code sent.", "info");
+    } catch (error) { setEmailOtpError(error instanceof Error ? error.message : "Could not send email code"); }
+    finally { setEmailOtpSending(false); }
   }
 
   async function verifyEmailOtp(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!emailChallenge) return;
+    if (!emailChallenge || emailOtpVerifying) return;
     const form = new FormData(event.currentTarget);
+    const code = String(form.get("code") ?? "");
+    if (!/^\d{6}$/.test(code)) {
+      setEmailOtpError("Enter the 6-digit code sent to your email.");
+      return;
+    }
+    setEmailOtpError("");
+    setEmailOtpVerifying(true);
     try {
       await api("/auth/verify-email", {
         method: "POST",
-        body: JSON.stringify({ challenge_id: emailChallenge.challenge_id, code: form.get("code") }),
+        body: JSON.stringify({ challenge_id: emailChallenge.challenge_id, code }),
       });
       if (user) setUser({ ...user, email_verified: true });
       setEmailChallenge(null);
       setMessage("Email verified.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Email verification failed", "error"); }
+    } catch (error) { setEmailOtpError(error instanceof Error ? error.message : "Email verification failed"); }
+    finally { setEmailOtpVerifying(false); }
   }
 
   const verificationStatus = user?.is_verified ? "approved" : profile?.verification_status || "not_submitted";
@@ -2574,23 +2799,25 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
           <p className="mt-1 text-sm text-[#65766c]">Add a clear photo of your face. It shows in the header and on your profile when you sign in.</p>
           <div className="mt-4 flex flex-wrap items-center gap-4">
             {user?.photo_url ? <img src={user.photo_url} alt="Your profile photo" className="h-16 w-16 shrink-0 rounded-2xl border border-[#d6e5db] object-cover" /> : <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-[#e8f4eb] text-[#16845c]"><Icon name="camera" className="h-6 w-6" /></span>}
-            <form ref={photoFormRef} onSubmit={uploadPhoto} className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
-              <input name="file" type="file" accept="image/jpeg,image/png,image/webp" required aria-label="Profile photo file" className="input min-w-0 flex-1" />
+            <form ref={photoFormRef} onSubmit={uploadPhoto} noValidate className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
+              <input name="file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Profile photo file" aria-invalid={!!photoError} aria-describedby={photoError ? "photo-error" : undefined} onChange={() => setPhotoError("")} className={`input min-w-0 flex-1 ${photoError ? "input-error" : ""}`} />
               <button disabled={photoUploading} className="btn btn-emerald btn-sm shrink-0">{photoUploading ? "Uploading..." : user?.photo_url ? "Change photo" : "Upload photo"}</button>
             </form>
             {user?.photo_url && <button type="button" onClick={() => setConfirmRemovePhoto(true)} disabled={photoUploading} className="btn btn-outline btn-sm shrink-0">Remove</button>}
           </div>
+          <FieldError id="photo-error" message={photoError} />
           <p className="mt-2 text-xs text-slate-500">JPG, PNG, or WebP, up to 2 MB.</p>
         </section>
 
-        <form onSubmit={save} className="card p-5 sm:p-6">
+        <form onSubmit={save} noValidate className="card p-5 sm:p-6">
           <h2 className="text-lg font-extrabold">Commuter details</h2>
           <p className="mt-1 text-sm text-[#65766c]">Choose your company, usual workplace, and preferred travel time.</p>
           <label className="mt-5 block text-sm font-semibold">Company
-            <input name="company" required minLength={2} maxLength={160} list="profile-companies" autoComplete="organization" value={company} onChange={(event) => setCompany(event.target.value)} placeholder="Select your company or type its name" className="input mt-2" />
+            <input name="company" maxLength={160} list="profile-companies" autoComplete="organization" aria-invalid={!!profileErrors.company} aria-describedby={profileErrors.company ? "profile-company-error" : undefined} value={company} onChange={(event) => { setCompany(event.target.value); if (profileErrors.company) setProfileErrors({}); }} placeholder="Select your company or type its name" className={`input mt-2 ${profileErrors.company ? "input-error" : ""}`} />
             <datalist id="profile-companies">{companies.map((item) => <option key={item.name} value={item.name} />)}</datalist>
             <span className="mt-1 block text-xs font-normal text-slate-500">Choose from the list or type your company. For listed companies, we check your work email domain. Other companies go to an administrator for review.</span>
           </label>
+          <FieldError id="profile-company-error" message={profileErrors.company} />
           <label className="mt-4 block text-sm font-semibold">Workplace
             <input name="workplace" maxLength={160} list="profile-workplaces" value={workplaceName} onChange={(event) => setWorkplaceName(event.target.value)} placeholder="Select a workplace or type its name" className="input mt-2" />
             <datalist id="profile-workplaces">{workplaces.map((workplace) => <option key={workplace.id} value={workplace.name} />)}</datalist>
@@ -2613,17 +2840,19 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
           <p className="mt-1 text-sm text-[#65766c]">Verify your work email with a one-time code. Drivers must complete this step before they can publish rides.</p>
           {verificationStatus === "approved" ? <p className="mt-5 flex items-center gap-2 rounded-xl bg-[#edf8f1] px-4 py-3 text-sm font-semibold text-[#146c49]"><Icon name="check" className="h-4 w-4" />Your workplace is verified. You can book and offer rides.</p> : verificationPending ? <p className="mt-5 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">Your verification request is pending review.</p> : <>
             <label className="mt-5 block text-sm font-semibold">Work email address
-              <input name="work_email" type="email" autoComplete="email" required value={workEmail} onChange={(event) => { setWorkEmail(event.target.value); setWorkplaceChallenge(null); setWorkplaceCode(""); }} placeholder={selectedCompany ? `name@${selectedCompany.domains[0]}` : "name@company.com"} className="input mt-2" />
+              <input name="work_email" type="email" inputMode="email" autoComplete="email" aria-invalid={!!workEmailError} aria-describedby={workEmailError ? "work-email-error" : undefined} value={workEmail} onChange={(event) => { setWorkEmail(event.target.value); setWorkEmailError(""); setWorkplaceCodeError(""); setWorkplaceChallenge(null); setWorkplaceCode(""); }} placeholder={selectedCompany ? `name@${selectedCompany.domains[0]}` : "name@company.com"} className={`input mt-2 ${workEmailError ? "input-error" : ""}`} />
             </label>
+            <FieldError id="work-email-error" message={workEmailError} />
             <p className="mt-1.5 text-xs text-[#6b7c73]">{companyHint}</p>
-            {!workplaceChallenge ? <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending || !workEmail || !company.trim()} className="btn btn-emerald mt-4">{workplaceSending ? "Sending code..." : "Send code to work email"}</button> : <>
+            {!workplaceChallenge ? <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending} className="btn btn-emerald mt-4">{workplaceSending ? "Sending code..." : "Send code to work email"}</button> : <>
               <p className="mt-4 text-sm text-slate-600">Enter the 6-digit code sent to {workEmail}. It expires in 5 minutes.</p>
               {workplaceChallenge.dev_code && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">Local development code: <strong>{workplaceChallenge.dev_code}</strong></p>}
               <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                <input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={workplaceCode} onChange={(event) => setWorkplaceCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" aria-label="Work email verification code" className="input min-w-0 text-center tracking-[0.3em]" />
-                <button type="button" onClick={verifyWorkEmail} disabled={workplaceCode.length !== 6 || workplaceVerifying} className="btn btn-emerald btn-sm shrink-0">{workplaceVerifying ? "Verifying..." : "Verify work email"}</button>
+                <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={workplaceCode} aria-label="Work email verification code" aria-invalid={!!workplaceCodeError} aria-describedby={workplaceCodeError ? "workplace-code-error" : undefined} onChange={(event) => { setWorkplaceCode(event.target.value.replace(/\D/g, "").slice(0, 6)); setWorkplaceCodeError(""); }} placeholder="6-digit code" className={`input min-w-0 text-center tracking-[0.3em] ${workplaceCodeError ? "input-error" : ""}`} />
+                <button type="button" onClick={verifyWorkEmail} disabled={workplaceVerifying} className="btn btn-emerald btn-sm shrink-0">{workplaceVerifying ? "Verifying..." : "Verify work email"}</button>
               </div>
-              <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending} className="mt-3 text-sm font-semibold text-emerald-700 disabled:opacity-50">{workplaceSending ? "Sending..." : "Send a new code"}</button>
+              <FieldError id="workplace-code-error" message={workplaceCodeError} />
+              <button type="button" onClick={sendWorkEmailCode} disabled={workplaceSending} className="mt-3 min-h-10 text-sm font-semibold text-emerald-700 disabled:opacity-50">{workplaceSending ? "Sending..." : "Send a new code"}</button>
             </>}
             <p className="mt-3 text-xs text-slate-500">For companies in the list, the email domain must match the company saved in Commuter details. For a company you typed, an administrator reviews your work email.</p>
           </>}
@@ -2635,11 +2864,12 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
             {user?.email && <span className={badgeTone(user.email_verified ? "approved" : "pending")}>{user.email_verified ? "Verified" : "Not verified"}</span>}
           </div>
           <p className="mt-2 flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="mail" className="h-4 w-4" />{user?.email || "No email address added"}</p>
-          {user?.email && !user.email_verified && !emailChallenge && <button type="button" onClick={requestEmailOtp} className="btn btn-outline btn-sm mt-4">Send email code</button>}
-          {emailChallenge && <form onSubmit={verifyEmailOtp} className="mt-4 space-y-3">
+          {user?.email && !user.email_verified && !emailChallenge && <button type="button" onClick={requestEmailOtp} disabled={emailOtpSending} className="btn btn-outline btn-sm mt-4">{emailOtpSending ? "Sending code..." : "Send email code"}</button>}
+          {emailChallenge && <form onSubmit={verifyEmailOtp} noValidate className="mt-4 space-y-3">
             {emailChallenge.dev_code && <p className="rounded-lg bg-amber-50 p-3 text-sm">Local development code: <strong>{emailChallenge.dev_code}</strong></p>}
-            <input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required placeholder="6-digit code" aria-label="Email verification code" className="input" />
-            <button className="btn btn-emerald btn-sm">Verify email</button>
+            <input name="code" inputMode="numeric" maxLength={6} placeholder="6-digit code" aria-label="Email verification code" aria-invalid={!!emailOtpError} aria-describedby={emailOtpError ? "email-otp-error" : undefined} onChange={() => setEmailOtpError("")} className={`input ${emailOtpError ? "input-error" : ""}`} />
+            <FieldError id="email-otp-error" message={emailOtpError} />
+            <button disabled={emailOtpVerifying} className="btn btn-emerald btn-sm">{emailOtpVerifying ? "Verifying..." : "Verify email"}</button>
           </form>}
         </section>
         </>}
@@ -2678,13 +2908,21 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
             <button type="button" onClick={() => setDriverFormOpen(true)} className="btn btn-outline btn-sm">Edit vehicle</button>
           </div>}
 
-          {driverFormOpen && <form onSubmit={vehicle} className="mt-5 space-y-4">
+          {driverFormOpen && <form onSubmit={vehicle} noValidate className="mt-5 space-y-4">
             <h3 className="font-bold">Vehicle details</h3>
             {!profile?.vehicle && !user?.is_verified && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Verify your work email in Workplace verification before you register as a driver.</p>}
             <VehicleFields
               idPrefix="profile-vehicle"
               value={vehicleForm}
-              onChange={(patch) => setVehicleForm((current) => ({ ...current, ...patch }))}
+              errors={vehicleErrors}
+              onChange={(patch) => {
+                setVehicleForm((current) => ({ ...current, ...patch }));
+                setVehicleErrors((current) => {
+                  const next = { ...current };
+                  for (const key of Object.keys(patch) as (keyof VehicleDetails)[]) delete next[key];
+                  return next;
+                });
+              }}
               licenseNumberSet={profile?.vehicle?.license_number_set}
             />
             <p className="text-xs text-slate-500">Capacity includes only the seats available to passengers. Your make, model, colour, and registration number help commuters recognise your vehicle.</p>
@@ -2701,12 +2939,13 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
             </div>
             {profile.vehicle.license_status === "approved" ? <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-emerald-700"><Icon name="check" className="h-4 w-4" />Your driving licence has been approved.</p> : <>
               <p className="mt-2 text-sm text-[#65766c]">Upload a clear photo or PDF. An administrator will review it before you can offer rides.</p>
-              <form ref={licenseFormRef} onSubmit={licenseUpload} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+              <form ref={licenseFormRef} onSubmit={licenseUpload} noValidate className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
                 <label className="block flex-1 text-sm font-semibold">Driving licence (PDF, JPG, or PNG)
-                  <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required className="input mt-2" />
+                  <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-invalid={!!licenseError} aria-describedby={licenseError ? "profile-license-error" : undefined} onChange={() => setLicenseError("")} className={`input mt-2 ${licenseError ? "input-error" : ""}`} />
                 </label>
                 <button disabled={licenseUploading} className="btn btn-emerald shrink-0">{licenseUploading ? "Uploading..." : profile.vehicle.license_status === "pending" ? "Replace licence" : "Upload for verification"}</button>
               </form>
+              <FieldError id="profile-license-error" message={licenseError} />
             </>}
             <p className="mt-2 text-xs text-slate-500">Maximum file size: 5 MB. Your licence is stored privately and visible only to administrators.</p>
           </div>}
