@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { RideMap } from "./components/RideMap";
+import { SosDialog } from "./components/SosDialog";
+import { api } from "./lib/api";
+import { dayKey, formatChatDay } from "./lib/format";
 
 type Page = "home" | "find" | "offer" | "dashboard" | "profile" | "admin";
 type User = {
@@ -28,7 +33,19 @@ type Ride = {
   status: string;
   price_type?: string | null;
   price_per_seat?: number | null;
+  driver_rating?: number | null;
+  driver_review_count?: number;
 };
+type SavedSearch = {
+  id: number;
+  origin: string | null;
+  destination: string | null;
+  departure_time: string | null;
+  max_price: number | null;
+  min_seats: number | null;
+};
+type FavouriteRoute = { id: number; origin: string; destination: string };
+type CancellationPolicy = { free_cancellation_minutes: number; summary: string; rules: string[] };
 type Vehicle = {
   make?: string | null;
   model: string;
@@ -199,7 +216,7 @@ const popularRoutes: SearchPreset[] = [
   { origin: "Faridabad Sector 15", destination: "Saket" },
 ];
 
-type IconName = "car" | "scooter" | "shield" | "route" | "arrow" | "pin" | "menu" | "close" | "check" | "clock" | "users" | "refresh" | "mail" | "arrowLeft" | "camera" | "building" | "chart" | "alert" | "bell" | "phone" | "send" | "logout" | "chevron" | "message";
+type IconName = "car" | "scooter" | "shield" | "route" | "arrow" | "pin" | "menu" | "close" | "check" | "clock" | "users" | "refresh" | "mail" | "arrowLeft" | "camera" | "building" | "chart" | "alert" | "bell" | "phone" | "send" | "logout" | "chevron" | "message" | "star" | "heart" | "map" | "siren" | "bookmark";
 
 function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: string }) {
   const paths: Record<IconName, ReactNode> = {
@@ -227,41 +244,33 @@ function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: str
     logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5M21 12H9" /></>,
     chevron: <><path d="m6 9 6 6 6-6" /></>,
     message: <><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H7l-4 3V11.5a8.5 8.5 0 0 1 8.5-8.5h1A8.5 8.5 0 0 1 21 11.5Z" /><path d="M8 10.5h8M8 14.5h5" /></>,
+    star: <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3Z" />,
+    heart: <path d="M20.8 5.6a5 5 0 0 0-7.1 0L12 7.3l-1.7-1.7a5 5 0 0 0-7.1 7.1L12 21l8.8-8.3a5 5 0 0 0 0-7.1Z" />,
+    map: <><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2V6Z" /><path d="M9 4v14M15 6v14" /></>,
+    siren: <><path d="M6 18v-5a6 6 0 0 1 12 0v5" /><path d="M4 18h16v3H4zM12 2v2M4.9 5.9l1.4 1.4M19.1 5.9l-1.4 1.4" /></>,
+    bookmark: <path d="M6 3h12v18l-6-4-6 4V3Z" />,
   };
   return <svg aria-hidden="true" focusable="false" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 
-async function api(path: string, options: RequestInit = {}) {
-  const isFormData = options.body instanceof FormData;
-  let response: Response;
-  try {
-    response = await fetch(`/api${path}`, {
-      ...options,
-      credentials: "same-origin",
-      headers: {
-        ...(!isFormData ? { "Content-Type": "application/json" } : {}),
-        ...options.headers,
-      },
-    });
-  } catch (error) {
-    throw new Error("Cannot reach the CommuteCircle server. Check your connection and try again.", { cause: error });
-  }
-  const body = await response.json().catch(() => {
-    if (response.ok) throw new Error("The server returned an unreadable response. Please try again.");
-    return {};
-  });
-  if (!response.ok) {
-    const detail = Array.isArray(body.detail)
-      ? body.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join("; ")
-      : body.detail;
-    const message = typeof detail === "string"
-      ? detail
-      : response.status >= 500
-        ? "The CommuteCircle API is unavailable. Start the backend with `npm run dev:api` and try again."
-        : "We could not complete that request. Check the details and try again.";
-    throw new Error(message);
-  }
-  return body;
+function Stars({ value, count, className = "" }: { value?: number | null; count?: number; className?: string }) {
+  if (!count || value == null) return null;
+  return (
+    <span className={`inline-flex items-center gap-1 text-xs font-bold text-[#8a5a0b] ${className}`} title={`${value.toFixed(1)} out of 5 from ${count} ${count === 1 ? "review" : "reviews"}`}>
+      <Icon name="star" className="h-3.5 w-3.5 text-[#e2a43a] fill-[#f2b33d]" />
+      <span>{value.toFixed(1)}</span>
+      <span className="font-medium text-[#7a8b82]">({count})</span>
+    </span>
+  );
+}
+
+function savedSearchLabel(saved: Pick<SavedSearch, "origin" | "destination" | "departure_time" | "max_price" | "min_seats">) {
+  const parts: string[] = [];
+  if (saved.origin || saved.destination) parts.push(`${saved.origin || "Anywhere"} → ${saved.destination || "Anywhere"}`);
+  if (saved.departure_time) parts.push(`around ${saved.departure_time}`);
+  if (saved.max_price != null) parts.push(saved.max_price === 0 ? "free" : `up to ₹${saved.max_price}`);
+  if (saved.min_seats != null) parts.push(`${saved.min_seats}+ seats`);
+  return parts.join(" · ");
 }
 
 function App() {
@@ -282,6 +291,7 @@ function App() {
   const [verifiedSignupPhone, setVerifiedSignupPhone] = useState("");
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: NoticeTone } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -356,6 +366,7 @@ function App() {
     setAuthMode(mode);
     setAuthPassword("");
     setAuthError("");
+    setShowPassword(false);
     setAuthOpen(true);
   }
 
@@ -363,6 +374,7 @@ function App() {
     setAuthOpen(false);
     setAuthError("");
     setAuthPassword("");
+    setShowPassword(false);
     resetSignup();
   }
 
@@ -644,6 +656,10 @@ function App() {
               <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">CommuteCircle</p><h2 id="auth-dialog-title" className="mt-2 text-2xl font-bold">{authMode === "login" ? "Welcome back" : "Create your account"}</h2></div>
               <button type="button" aria-label="Close dialog" onClick={closeAuth} className="grid h-10 w-10 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Icon name="close" /></button>
             </div>
+            <div className="segmented mb-5 grid w-full grid-cols-2" role="tablist" aria-label="Account access">
+              <button type="button" role="tab" aria-selected={authMode === "login"} onClick={() => { if (authMode !== "login") openAuth("login"); }} className={`segmented-item justify-center ${authMode === "login" ? "segmented-item-active" : ""}`}>Sign in</button>
+              <button type="button" role="tab" aria-selected={authMode === "register"} onClick={() => { if (authMode !== "register") openAuth("register"); }} className={`segmented-item justify-center ${authMode === "register" ? "segmented-item-active" : ""}`}>Create account</button>
+            </div>
             {authError && <p role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{authError}</p>}
             {authMode === "register" && <>
               <label className="block text-sm font-semibold">Full name
@@ -699,7 +715,10 @@ function App() {
             </>}
             {authMode === "login" && <label className="block text-sm font-semibold">Phone number or email<input name="identifier" autoComplete="username" autoFocus required className="input mt-2" /></label>}
             <label className="mt-4 block text-sm font-semibold">Password
-              <input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} maxLength={128} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input mt-2" />
+              <span className="relative mt-2 block">
+                <input name="password" type={showPassword ? "text" : "password"} autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 8} maxLength={128} required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="input pr-16" />
+                <button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2.5 py-1 text-xs font-bold text-[#126b4b] transition hover:bg-[#eef7f1]">{showPassword ? "Hide" : "Show"}</button>
+              </span>
             </label>
             {authMode === "register" && <ul aria-label="Password requirements" aria-live="polite" className="mt-2 grid gap-1 text-xs">
               {passwordRequirements.map((requirement) => <li key={requirement.label} className={requirement.met ? "font-medium text-emerald-700" : "text-slate-500"}>
@@ -709,9 +728,7 @@ function App() {
             <button disabled={authLoading || (authMode === "register" && !signupReady)} className="btn btn-emerald mt-6 w-full py-3">
               {authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}
             </button>
-            <button type="button" onClick={() => openAuth(authMode === "login" ? "register" : "login")} className="mt-4 w-full text-sm font-semibold text-emerald-700">
-              {authMode === "login" ? "New to CommuteCircle? Create an account" : "Already have an account? Sign in"}
-            </button>
+            {authMode === "register" && <p className="mt-4 text-center text-xs leading-5 text-slate-500">You will add your vehicle and driving licence after signup. Workplace verification is needed before you book or offer rides.</p>}
           </form>
         </div>
       )}
@@ -720,6 +737,15 @@ function App() {
 }
 
 function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => void }) {
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const allPlaces = useMemo(() => Array.from(new Set(locationGroups.flatMap((group) => group.places))), []);
+
+  function searchFromHero(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    navigate("find", { origin: from.trim(), destination: to.trim() });
+  }
+
   return (
     <main>
       <section className="hero-shell text-white">
@@ -732,7 +758,21 @@ function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => v
               <button onClick={() => navigate("find")} className="btn btn-lg border-0 bg-[#a4edbd] font-bold text-[#103b28] shadow-lg shadow-black/10 hover:bg-[#bcf4cd]">Find a ride <Icon name="arrow" className="h-4 w-4" /></button>
               <button onClick={() => navigate("offer")} className="btn btn-lg border border-white/25 bg-white/[0.06] font-bold text-white hover:bg-white/10"><Icon name="car" className="h-5 w-5" /> Offer a seat</button>
             </div>
-            <div className="mt-8 flex flex-wrap gap-x-5 gap-y-3 text-sm text-[#d0ddd5]">
+            <form onSubmit={searchFromHero} aria-label="Quick ride search" className="mt-8 flex flex-col gap-2 rounded-2xl border border-white/15 bg-white/[0.07] p-2 backdrop-blur sm:flex-row sm:items-center">
+              <label htmlFor="hero-from" className="sr-only">Pickup place</label>
+              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-white px-3">
+                <Icon name="pin" className="h-4 w-4 shrink-0 text-[#16845c]" />
+                <input id="hero-from" name="hero-from" list="hero-places" value={from} onChange={(event) => setFrom(event.target.value)} placeholder="From: e.g. Dwarka Sector 21" autoComplete="off" className="min-h-11 w-full min-w-0 bg-transparent text-sm font-semibold text-[#172b23] outline-none placeholder:font-normal placeholder:text-[#7a8b82]" />
+              </div>
+              <label htmlFor="hero-to" className="sr-only">Destination place</label>
+              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-white px-3">
+                <Icon name="route" className="h-4 w-4 shrink-0 text-[#16845c]" />
+                <input id="hero-to" name="hero-to" list="hero-places" value={to} onChange={(event) => setTo(event.target.value)} placeholder="To: e.g. Cyber City" autoComplete="off" className="min-h-11 w-full min-w-0 bg-transparent text-sm font-semibold text-[#172b23] outline-none placeholder:font-normal placeholder:text-[#7a8b82]" />
+              </div>
+              <button className="btn bg-[#a4edbd] font-bold text-[#103b28] hover:bg-[#bcf4cd] sm:shrink-0"><Icon name="route" className="h-4 w-4" />Search rides</button>
+              <datalist id="hero-places">{allPlaces.map((place) => <option key={place} value={place} />)}</datalist>
+            </form>
+            <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 text-sm text-[#d0ddd5]">
               <span className="inline-flex items-center gap-2"><Icon name="shield" className="h-4 w-4 text-[#8fe2ae]" /> Reviewed drivers</span>
               <span className="inline-flex items-center gap-2"><Icon name="route" className="h-4 w-4 text-[#8fe2ae]" /> Local routes</span>
               <span className="inline-flex items-center gap-2"><Icon name="scooter" className="h-4 w-4 text-[#8fe2ae]" /> Cars and two-wheelers</span>
@@ -1031,21 +1071,88 @@ function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
   );
 }
 
+type RideFilters = {
+  origin: string;
+  destination: string;
+  departure_time: string;
+  date: string;
+  time_from: string;
+  time_to: string;
+  max_price: string;
+  min_seats: string;
+  price_type: "all" | "free" | "paid";
+};
+
+const emptyRideFilters = (preset: SearchPreset | null = null): RideFilters => ({
+  origin: preset?.origin ?? "",
+  destination: preset?.destination ?? "",
+  departure_time: "",
+  date: "",
+  time_from: "",
+  time_to: "",
+  max_price: "",
+  min_seats: "",
+  price_type: "all",
+});
+
+function rideFilterParams(filters: RideFilters) {
+  const params = new URLSearchParams();
+  if (filters.origin.trim()) params.set("origin", filters.origin.trim());
+  if (filters.destination.trim()) params.set("destination", filters.destination.trim());
+  if (filters.departure_time) params.set("departure_time", filters.departure_time);
+  if (filters.date) params.set("date", filters.date);
+  if (filters.date && filters.time_from) params.set("time_from", filters.time_from);
+  if (filters.date && filters.time_to) params.set("time_to", filters.time_to);
+  if (filters.max_price) params.set("max_price", filters.max_price);
+  if (filters.min_seats) params.set("min_seats", filters.min_seats);
+  if (filters.price_type !== "all") params.set("price_type", filters.price_type);
+  return params;
+}
+
+function rideTime(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 0 : date.getTime();
+}
+
 function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User | null; setMessage: MessageHandler; navigate: (page: Page) => void; openAuth: (mode: "login" | "register") => void; preset: SearchPreset | null }) {
   const [rides, setRides] = useState<Ride[]>([]);
   const [requestedRideIds, setRequestedRideIds] = useState<number[]>([]);
-  const [filters, setFilters] = useState({ origin: preset?.origin ?? "", destination: preset?.destination ?? "", departure_time: "" });
+  const [filters, setFilters] = useState<RideFilters>(() => emptyRideFilters(preset));
   const [loading, setLoading] = useState(true);
   const [hasSearched, setHasSearched] = useState(false);
+  const [sortBy, setSortBy] = useState<"time" | "price" | "seats">("time");
+  const [vehicleFilter, setVehicleFilter] = useState<"all" | "car" | "two_wheeler" | "free">("all");
+  const [showMore, setShowMore] = useState(false);
+  const [view, setView] = useState<"list" | "map">("list");
+  const [selectedRideId, setSelectedRideId] = useState<number | null>(null);
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
+  const [favouriteRoutes, setFavouriteRoutes] = useState<FavouriteRoute[]>([]);
+  const [savingFavourite, setSavingFavourite] = useState(false);
+  const visibleRides = useMemo(() => {
+    const filtered = rides.filter((ride) => {
+      if (vehicleFilter === "all") return true;
+      if (vehicleFilter === "free") return ride.price_type !== "paid";
+      return ride.vehicle_type === vehicleFilter;
+    });
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "price") {
+        return (a.price_type === "paid" ? a.price_per_seat ?? 0 : 0) - (b.price_type === "paid" ? b.price_per_seat ?? 0 : 0);
+      }
+      if (sortBy === "seats") return b.available_seats - a.available_seats;
+      return rideTime(a.departure_time) - rideTime(b.departure_time);
+    });
+  }, [rides, sortBy, vehicleFilter]);
+  const filtersActive = rideFilterParams(filters).size > 0;
+  const routeReady = filters.origin.trim().length >= 2 && filters.destination.trim().length >= 2
+    && filters.origin.trim().toLowerCase() !== filters.destination.trim().toLowerCase();
+  const currentFavourite = favouriteRoutes.find((route) =>
+    route.origin.toLowerCase() === filters.origin.trim().toLowerCase()
+    && route.destination.toLowerCase() === filters.destination.trim().toLowerCase());
+  const selectedMapRide = visibleRides.find((ride) => ride.id === selectedRideId) ?? visibleRides[0];
 
   useEffect(() => {
-    const params = new URLSearchParams();
-    if (preset) {
-      params.set("origin", preset.origin);
-      params.set("destination", preset.destination);
-    }
-    const query = preset ? `?${params}` : "";
-    api(`/rides${query}`)
+    const query = rideFilterParams(emptyRideFilters(preset));
+    api(`/rides${query.size ? `?${query}` : ""}`)
       .then((results) => { setRides(results); setHasSearched(!!preset); })
       .catch((error) => setMessage(error instanceof Error ? error.message : "Could not load rides", "error"))
       .finally(() => setLoading(false));
@@ -1053,13 +1160,23 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setMessage]);
 
-  async function loadAll() {
+  useEffect(() => {
+    let active = true;
+    if (!user) return;
+    api("/saved-searches").then((rows) => { if (active) setSavedSearches(rows); }).catch(() => undefined);
+    api("/favourite-routes").then((rows) => { if (active) setFavouriteRoutes(rows); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [user]);
+
+  async function runSearch(nextFilters: RideFilters) {
+    const params = rideFilterParams(nextFilters);
     setLoading(true);
     try {
-      setRides(await api("/rides"));
+      setRides(await api(`/rides${params.size ? `?${params}` : ""}`));
       setRequestedRideIds([]);
-      setHasSearched(false);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load rides", "error"); }
+      setSelectedRideId(null);
+      setHasSearched(params.size > 0);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Search failed", "error"); }
     finally { setLoading(false); }
   }
 
@@ -1069,15 +1186,91 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
       setMessage("Choose different pickup and destination places.", "error");
       return;
     }
-    const params = new URLSearchParams();
-    Object.entries(filters).forEach(([key, value]) => { if (value) params.set(key, value); });
-    setLoading(true);
+    await runSearch(filters);
+  }
+
+  function applySavedSearch(saved: SavedSearch) {
+    const next = emptyRideFilters();
+    next.origin = saved.origin ?? "";
+    next.destination = saved.destination ?? "";
+    next.max_price = saved.max_price != null ? String(saved.max_price) : "";
+    next.min_seats = saved.min_seats != null ? String(saved.min_seats) : "";
+    if (saved.departure_time) {
+      // Saved clock times apply to the next matching departure: today if still ahead, else tomorrow.
+      const now = new Date();
+      const [hour, minute] = saved.departure_time.split(":").map(Number);
+      const target = new Date(now);
+      target.setHours(hour, minute, 0, 0);
+      if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+      next.date = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+      next.time_from = saved.departure_time;
+      setShowMore(true);
+    }
+    setFilters(next);
+    void runSearch(next);
+  }
+
+  function applyFavourite(route: FavouriteRoute) {
+    const next = { ...emptyRideFilters(), origin: route.origin, destination: route.destination };
+    setFilters(next);
+    void runSearch(next);
+  }
+
+  async function saveSearch() {
+    if (!user) { openAuth("login"); return; }
+    if (!filters.origin.trim() && !filters.destination.trim()) {
+      setMessage("Add a pickup place or a destination to save this search.", "error");
+      return;
+    }
     try {
-      setRides(await api(`/rides?${params}`));
-      setRequestedRideIds([]);
-      setHasSearched(true);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Search failed", "error"); }
-    finally { setLoading(false); }
+      const created = await api("/saved-searches", {
+        method: "POST",
+        body: JSON.stringify({
+          origin: filters.origin.trim() || null,
+          destination: filters.destination.trim() || null,
+          departure_time: filters.date && filters.time_from ? filters.time_from : null,
+          max_price: filters.max_price ? Number(filters.max_price) : null,
+          min_seats: filters.min_seats ? Number(filters.min_seats) : null,
+        }),
+      });
+      setSavedSearches((rows) => [created, ...rows]);
+      setMessage("Search saved. Open it any time from this page.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save this search", "error"); }
+  }
+
+  async function removeSavedSearch(id: number) {
+    try {
+      await api(`/saved-searches/${id}`, { method: "DELETE" });
+      setSavedSearches((rows) => rows.filter((row) => row.id !== id));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not delete this saved search", "error"); }
+  }
+
+  async function toggleFavourite() {
+    if (!user) { openAuth("login"); return; }
+    if (!routeReady) return;
+    setSavingFavourite(true);
+    try {
+      if (currentFavourite) {
+        await api(`/favourite-routes/${currentFavourite.id}`, { method: "DELETE" });
+        setFavouriteRoutes((rows) => rows.filter((row) => row.id !== currentFavourite.id));
+        setMessage("Route removed from favourites.");
+      } else {
+        const created = await api("/favourite-routes", {
+          method: "POST",
+          body: JSON.stringify({ origin: filters.origin.trim(), destination: filters.destination.trim() }),
+        });
+        setFavouriteRoutes((rows) => [created, ...rows]);
+        setMessage("Route saved to favourites.");
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not update favourites", "error"); }
+    finally { setSavingFavourite(false); }
+  }
+
+  async function removeFavourite(id: number) {
+    try {
+      await api(`/favourite-routes/${id}`, { method: "DELETE" });
+      setFavouriteRoutes((rows) => rows.filter((row) => row.id !== id));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not remove this favourite route", "error"); }
   }
 
   async function book(id: number) {
@@ -1095,8 +1288,13 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
   }
 
   function clearFilters() {
-    setFilters({ origin: "", destination: "", departure_time: "" });
-    void loadAll();
+    const next = emptyRideFilters();
+    setFilters(next);
+    setVehicleFilter("all");
+    setSortBy("time");
+    setShowMore(false);
+    setSelectedRideId(null);
+    void runSearch(next);
   }
 
   return (
@@ -1117,40 +1315,159 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
         </div>
       </form>
 
-      {!loading && rides.length > 0 && <p className="mt-6 text-sm font-semibold text-[#5d7067]" role="status">{rides.length} {rides.length === 1 ? "ride" : "rides"} available{hasSearched ? " for your route" : ""}</p>}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <button type="button" onClick={() => setShowMore((value) => !value)} aria-expanded={showMore} aria-controls="more-ride-filters" className="btn btn-outline btn-sm">
+          <Icon name="map" className="h-4 w-4" />{showMore ? "Hide extra filters" : "More filters: date, time, price, seats"}
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void saveSearch()} disabled={loading || (!filters.origin.trim() && !filters.destination.trim())} className="btn btn-outline btn-sm"><Icon name="bookmark" className="h-4 w-4" />Save this search</button>
+          <button type="button" onClick={() => void toggleFavourite()} disabled={!routeReady || savingFavourite} aria-pressed={!!currentFavourite} className={`btn btn-sm ${currentFavourite ? "btn-soft" : "btn-outline"}`}><Icon name="heart" className="h-4 w-4" />{currentFavourite ? "Route in favourites" : "Save route"}</button>
+        </div>
+      </div>
+      {!user && <p className="mt-2 text-xs text-[#7a8b82]">Sign in to save searches and favourite routes.</p>}
 
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
-        {loading && [1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true">
-          <div className="skeleton h-5 w-2/3" />
-          <div className="skeleton mt-3 h-4 w-1/3" />
-          <div className="skeleton mt-6 h-4 w-1/2" />
-          <div className="skeleton mt-4 h-10 w-40 rounded-xl" />
-        </div>)}
-        {!loading && rides.map((ride) => <article key={ride.id} className="card flex flex-col p-5 sm:p-6">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-lg font-extrabold leading-snug">{ride.origin} <span className="text-[#16845c]">→</span> {ride.destination}</p>
-              <p className="mt-1 text-sm text-[#65766d]">With {ride.driver_name}</p>
-            </div>
-            <span className="badge badge-green shrink-0"><Icon name={ride.vehicle_type === "two_wheeler" ? "scooter" : "car"} className="h-4 w-4" />{ride.vehicle_type === "two_wheeler" ? "Two-wheeler" : ride.vehicle_type === "four_wheeler" ? "Car" : "Ride"}</span>
+      {showMore && <fieldset id="more-ride-filters" className="card mt-3 grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
+        <legend className="sr-only">Extra ride filters</legend>
+        <label className="text-sm font-semibold text-[#31443a]">Date
+          <input type="date" min={todayLocal()} value={filters.date} onChange={(event) => {
+            const date = event.target.value;
+            setFilters((current) => ({ ...current, date, ...(date ? {} : { time_from: "", time_to: "" }) }));
+          }} className="input mt-2" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">From time
+          <input type="time" value={filters.time_from} disabled={!filters.date} onChange={(event) => setFilters((current) => ({ ...current, time_from: event.target.value }))} className="input mt-2 disabled:bg-[#f1f4f2]" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">To time
+          <input type="time" value={filters.time_to} disabled={!filters.date} onChange={(event) => setFilters((current) => ({ ...current, time_to: event.target.value }))} className="input mt-2 disabled:bg-[#f1f4f2]" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">Fare
+          <select value={filters.price_type} onChange={(event) => setFilters((current) => ({ ...current, price_type: event.target.value as RideFilters["price_type"] }))} className="input mt-2">
+            <option value="all">Free and paid</option>
+            <option value="free">Free rides only</option>
+            <option value="paid">Paid rides only</option>
+          </select>
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">Max price per seat (₹)
+          <input type="number" inputMode="numeric" min={0} max={5000} step={1} placeholder="Any price" value={filters.max_price} onChange={(event) => setFilters((current) => ({ ...current, max_price: event.target.value.replace(/[^0-9]/g, "").slice(0, 4) }))} className="input mt-2" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">Minimum free seats
+          <select value={filters.min_seats} onChange={(event) => setFilters((current) => ({ ...current, min_seats: event.target.value }))} className="input mt-2">
+            <option value="">Any number of seats</option>
+            {[1, 2, 3, 4].map((count) => <option key={count} value={count}>{count}+ {count === 1 ? "seat" : "seats"}</option>)}
+          </select>
+        </label>
+        <p className="text-xs leading-5 text-[#7a8b82] sm:col-span-2 lg:col-span-3">Time filters need a date. “Departure time” above finds rides within 30 minutes of that exact time.</p>
+      </fieldset>}
+
+      {user && (savedSearches.length > 0 || favouriteRoutes.length > 0) && <section className="mt-4 flex flex-col gap-2.5" aria-label="Saved searches and favourite routes">
+        {favouriteRoutes.length > 0 && <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.12em] text-[#70837a]"><Icon name="heart" className="h-3.5 w-3.5" />Favourite routes</span>
+          {favouriteRoutes.map((route) => <span key={route.id} className="fav-chip">
+            <button type="button" onClick={() => applyFavourite(route)} className="font-semibold hover:underline">{route.origin} → {route.destination}</button>
+            <button type="button" aria-label={`Remove favourite route ${route.origin} to ${route.destination}`} onClick={() => void removeFavourite(route.id)} className="px-1 text-[#7a8b82] hover:text-rose-700">×</button>
+          </span>)}
+        </div>}
+        {savedSearches.length > 0 && <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.12em] text-[#70837a]"><Icon name="bookmark" className="h-3.5 w-3.5" />Saved searches</span>
+          {savedSearches.map((saved) => <span key={saved.id} className="fav-chip">
+            <button type="button" onClick={() => applySavedSearch(saved)} className="font-semibold hover:underline" aria-label={`Apply saved search ${savedSearchLabel(saved)}`}>{savedSearchLabel(saved)}</button>
+            <button type="button" aria-label={`Delete saved search ${savedSearchLabel(saved)}`} onClick={() => void removeSavedSearch(saved.id)} className="px-1 text-[#7a8b82] hover:text-rose-700">×</button>
+          </span>)}
+        </div>}
+      </section>}
+
+      {!loading && rides.length > 0 && <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm font-semibold text-[#5d7067]" role="status">{visibleRides.length} of {rides.length} {rides.length === 1 ? "ride" : "rides"} shown{hasSearched ? " for your route" : ""}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="segmented" role="group" aria-label="Results view">
+            <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")} className={`segmented-item ${view === "list" ? "segmented-item-active" : ""}`}>List</button>
+            <button type="button" aria-pressed={view === "map"} onClick={() => setView("map")} className={`segmented-item inline-flex items-center gap-1.5 ${view === "map" ? "segmented-item-active" : ""}`}><Icon name="map" className="h-4 w-4" />Map</button>
           </div>
-          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#31443a]">
-            <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="clock" className="h-4 w-4 text-[#16845c]" />{formatDeparture(ride.departure_time)}</span>
-            <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="users" className="h-4 w-4 text-[#16845c]" />{ride.available_seats} {ride.available_seats === 1 ? "seat" : "seats"} left</span>
+          <div className="segmented" role="group" aria-label="Filter by ride type">
+            {([["all", "All"], ["car", "Car"], ["two_wheeler", "Two-wheeler"], ["free", "Free"]] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={vehicleFilter === value} onClick={() => setVehicleFilter(value)} className={`segmented-item ${vehicleFilter === value ? "segmented-item-active" : ""}`}>{label}</button>
+            ))}
           </div>
-          <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
-          <p className="mt-2 text-sm font-bold text-[#126b4b]">{priceLabel(ride)}</p>
-          <button disabled={requestedRideIds.includes(ride.id)} onClick={() => book(ride.id)} className={`btn mt-5 w-full sm:w-auto sm:self-start ${requestedRideIds.includes(ride.id) ? "btn-soft" : "btn-primary"}`}>
-            {requestedRideIds.includes(ride.id) ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
-          </button>
-        </article>)}
-        {!loading && !rides.length && <div className="card border-dashed p-8 text-center md:col-span-2">
-          <p className="text-[#31443a] font-semibold">No rides found for those places yet.</p>
-          <p className="mt-1 text-sm text-[#64766c]">Try a nearby sector, a different departure time, or show all rides.</p>
-          <button onClick={clearFilters} className="btn btn-outline btn-sm mt-4">Show all rides</button>
+          <label className="flex items-center gap-2 text-xs font-bold text-[#5d7067]">Sort
+            <select value={sortBy} onChange={(event) => setSortBy(event.target.value as "time" | "price" | "seats")} aria-label="Sort rides" className="input !min-h-9 !w-auto !rounded-lg !py-1.5 text-xs font-semibold">
+              <option value="time">Earliest departure</option>
+              <option value="price">Lowest price</option>
+              <option value="seats">Most seats</option>
+            </select>
+          </label>
+        </div>
+      </div>}
+
+      <div className="mt-4">
+        {loading && <div className="grid gap-4 md:grid-cols-2">
+          {[1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true">
+            <div className="skeleton h-5 w-2/3" />
+            <div className="skeleton mt-3 h-4 w-1/3" />
+            <div className="skeleton mt-6 h-4 w-1/2" />
+            <div className="skeleton mt-4 h-10 w-40 rounded-xl" />
+          </div>)}
+          <p className="sr-only" role="status">Loading rides...</p>
+        </div>}
+
+        {!loading && visibleRides.length > 0 && view === "map" && <div>
+          {selectedMapRide && <div className="card overflow-hidden p-3 sm:p-4">
+            <RideMap
+              rides={visibleRides.map((ride) => ({
+                id: ride.id,
+                origin: ride.origin,
+                destination: ride.destination,
+                label: `${ride.origin} → ${ride.destination} with ${ride.driver_name}`,
+              }))}
+              selectedId={selectedMapRide.id}
+              onSelect={setSelectedRideId}
+            />
+          </div>}
+          {selectedMapRide && <div className="mt-4" aria-live="polite">
+            <RideCard ride={selectedMapRide} user={user} requested={requestedRideIds.includes(selectedMapRide.id)} onBook={book} />
+          </div>}
+        </div>}
+
+        {!loading && visibleRides.length > 0 && view === "list" && <div className="grid gap-4 md:grid-cols-2">
+          {visibleRides.map((ride) => <RideCard key={ride.id} ride={ride} user={user} requested={requestedRideIds.includes(ride.id)} onBook={book} />)}
+        </div>}
+
+        {!loading && !visibleRides.length && <div className="empty-state">
+          <span className="empty-state-icon"><Icon name="route" className="h-6 w-6" /></span>
+          <p className="font-bold text-[#31443a]">{rides.length ? "No rides match these filters." : "No rides found for those places yet."}</p>
+          <p className="mt-1 text-sm text-[#64766c]">{rides.length ? "Change the ride type or sort, or clear the filters to see all results." : "Try a nearby sector, a different departure time, or show all rides."}</p>
+          <button onClick={clearFilters} className="btn btn-outline btn-sm mt-4">{filtersActive ? "Clear search and show all rides" : "Show all rides"}</button>
         </div>}
       </div>
     </main>
+  );
+}
+
+function RideCard({ ride, user, requested, onBook }: { ride: Ride; user: User | null; requested: boolean; onBook: (id: number) => void }) {
+  return (
+    <article className="card ride-card flex flex-col p-5 sm:p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-lg font-extrabold leading-snug">{ride.origin} <span className="text-[#16845c]">→</span> {ride.destination}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <span className="avatar h-8 w-8 text-xs" aria-hidden="true">{ride.driver_name.trim().charAt(0).toUpperCase()}</span>
+            <span className="text-sm text-[#65766d]">With <strong className="font-bold text-[#31443a]">{ride.driver_name}</strong></span>
+            <Stars value={ride.driver_rating} count={ride.driver_review_count} />
+          </div>
+        </div>
+        <span className="badge badge-green shrink-0"><Icon name={ride.vehicle_type === "two_wheeler" ? "scooter" : "car"} className="h-4 w-4" />{ride.vehicle_type === "two_wheeler" ? "Two-wheeler" : ride.vehicle_type === "four_wheeler" ? "Car" : "Ride"}</span>
+      </div>
+      <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#31443a]">
+        <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="clock" className="h-4 w-4 text-[#16845c]" />{formatDeparture(ride.departure_time)}</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="users" className="h-4 w-4 text-[#16845c]" />{ride.available_seats} {ride.available_seats === 1 ? "seat" : "seats"} left</span>
+      </div>
+      <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
+        <p className="rounded-full bg-[#e8f4eb] px-3 py-1.5 text-sm font-extrabold text-[#126b4b]">{priceLabel(ride)}</p>
+        <button disabled={requested} onClick={() => onBook(ride.id)} className={`btn ${requested ? "btn-soft" : "btn-primary"}`}>
+          {requested ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
+        </button>
+      </div>
+    </article>
   );
 }
 
@@ -1170,6 +1487,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
   const [savingVehicle, setSavingVehicle] = useState(false);
   const [uploadingLicense, setUploadingLicense] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [step, setStep] = useState(1);
   const licenseFormRef = useRef<HTMLFormElement>(null);
   const publishFormRef = useRef<HTMLFormElement>(null);
 
@@ -1215,6 +1533,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       setVehicleForm((current) => ({ ...current, license_number: "" }));
       setSeats((current) => Math.min(current, saved.capacity));
       setMessage("Vehicle registered. Upload your driving licence for review.");
+      setStep(2);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not register vehicle", "error");
     } finally {
@@ -1286,6 +1605,7 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
       setRecurrenceEnabled(false);
       setRecurrenceDays(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
       setRecurrenceEnd("");
+      setStep(1);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not publish ride", "error");
     } finally {
@@ -1325,7 +1645,22 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
         </div>
       </section>
 
-      <section className="card mt-5 p-5 sm:p-6">
+      <ol className="mt-6 grid gap-2 sm:grid-cols-3" aria-label="Offer a ride steps">
+        {[
+          { number: 1, label: "Vehicle", done: !!vehicle },
+          { number: 2, label: "Driving licence", done: licenseApproved },
+          { number: 3, label: "Ride details", done: false },
+        ].map((item) => (
+          <li key={item.number}>
+            <button type="button" onClick={() => { if (item.number === 1 || vehicle) setStep(item.number); }} disabled={item.number > 1 && !vehicle} aria-current={step === item.number ? "step" : undefined} className={`step-pill ${step === item.number ? "step-pill-active" : ""} ${item.done && step !== item.number ? "step-pill-done" : ""}`}>
+              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-extrabold ${step === item.number ? "bg-[#153f2f] text-white" : item.done ? "bg-[#16845c] text-white" : "bg-[#e2e9e3] text-[#5d7067]"}`}>{item.done && step !== item.number ? <Icon name="check" className="h-4 w-4" /> : item.number}</span>
+              <span>{item.label}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      {step === 1 && <section className="card mt-4 p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">1</span>
           <div>
@@ -1345,12 +1680,13 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
           />
           <div className="flex flex-wrap items-center gap-3">
             <button disabled={savingVehicle} className="btn btn-primary">{savingVehicle ? "Saving..." : vehicle ? "Save vehicle changes" : "Save vehicle details"}</button>
+            {vehicle && <button type="button" onClick={() => setStep(2)} className="btn btn-emerald">Continue to licence <Icon name="arrow" className="h-4 w-4" /></button>}
             <p className="text-xs text-slate-500">Brand, model, registration number, and licence expiry are required.</p>
           </div>
         </form>
-      </section>
+      </section>}
 
-      <section className="card mt-5 p-5 sm:p-6">
+      {step === 2 && <section className="card mt-4 p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">2</span>
           <div className="min-w-0 flex-1">
@@ -1367,9 +1703,16 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
           <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required aria-label="Driving licence file" className="input flex-1" />
           <button disabled={uploadingLicense} className="btn btn-emerald shrink-0">{uploadingLicense ? "Uploading..." : vehicle.license_status === "pending" ? "Replace licence" : "Submit for review"}</button>
         </form>}
-      </section>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#edf1ee] pt-4">
+          <button type="button" onClick={() => setStep(1)} className="btn btn-outline btn-sm"><Icon name="arrowLeft" className="h-4 w-4" />Back to vehicle</button>
+          <div className="flex flex-wrap items-center gap-3">
+            {vehicle && !licenseApproved && <p className="text-xs font-semibold text-[#8a5a0b]">Your licence must be approved before you can publish.</p>}
+            <button type="button" onClick={() => setStep(3)} className="btn btn-emerald btn-sm">Continue to ride details <Icon name="arrow" className="h-4 w-4" /></button>
+          </div>
+        </div>
+      </section>}
 
-      <section className="card mt-5 p-5 sm:p-6">
+      {step === 3 && <section className="card mt-4 p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-sm font-extrabold text-[#126b4b]">3</span>
           <div>
@@ -1416,17 +1759,21 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
             </div>}
           </div>
           {profileLoaded && !canPublish && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Complete the requirements above and ask an administrator to approve them. <button type="button" onClick={() => navigate("profile")} className="font-bold underline underline-offset-2">Go to profile</button></p>}
-          <button disabled={!canPublish || publishing} className="btn btn-primary w-full py-3">{publishing ? "Publishing..." : "Publish ride"}</button>
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
+            <button type="button" onClick={() => setStep(2)} className="btn btn-outline sm:w-auto"><Icon name="arrowLeft" className="h-4 w-4" />Back to licence</button>
+            <button disabled={!canPublish || publishing} className="btn btn-primary flex-1 py-3">{publishing ? "Publishing..." : "Publish ride"}</button>
+          </div>
         </form>
-      </section>
+      </section>}
     </main>
   );
 }
 
 type DashboardData = {
   offered_rides: Ride[];
-  bookings: { id: number; status: string; driver_phone?: string | null; ride: Ride }[];
-  incoming_bookings: { id: number; status: string; passenger_name: string; passenger_phone?: string | null; ride: Ride }[];
+  bookings: { id: number; status: string; driver_phone?: string | null; ride: Ride; reviewed?: boolean }[];
+  incoming_bookings: { id: number; status: string; passenger_id?: number; passenger_name: string; passenger_phone?: string | null; ride: Ride; reviewed?: boolean }[];
+  reviewed_booking_ids?: number[];
 };
 type ChatMessage = { id: number; sender_id: number; body: string; created_at: string; mine: boolean };
 type ChatThread = {
@@ -1453,7 +1800,8 @@ function timeAgo(value: string) {
 
 function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<{ unread_count: number; items: NotificationItem[] }>({ unread_count: 0, items: [] });
+  const [data, setData] = useState<{ unread_count: number; total?: number; items: NotificationItem[] }>({ unread_count: 0, total: 0, items: [] });
+  const [loadingMore, setLoadingMore] = useState(false);
   const load = useCallback(async () => {
     try {
       setData(await api("/notifications"));
@@ -1469,9 +1817,32 @@ function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
       .catch(() => {
         // Keep the empty list when the first refresh fails.
       });
-    const timer = window.setInterval(() => { void load(); }, 12000);
-    return () => { active = false; window.clearInterval(timer); };
+    // Skip background refresh while the tab is hidden to save requests.
+    const refresh = () => { if (document.visibilityState === "visible") void load(); };
+    const timer = window.setInterval(refresh, 12000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [load]);
+
+  async function loadMore() {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await api(`/notifications?limit=30&offset=${data.items.length}`);
+      setData((current) => {
+        const seen = new Set(current.items.map((entry) => entry.id));
+        return {
+          unread_count: page.unread_count,
+          total: page.total,
+          items: [...current.items, ...(page.items as NotificationItem[]).filter((entry) => !seen.has(entry.id))],
+        };
+      });
+    } catch {
+      // Keep the current list when loading older items fails.
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   async function markAll() {
     try {
@@ -1514,6 +1885,7 @@ function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
               </span>
             </button>)}
             {!data.items.length && <p className="px-4 py-8 text-center text-sm text-[#65766c]">You are all caught up. Booking updates and chat messages will show here.</p>}
+            {data.items.length > 0 && data.items.length < (data.total ?? data.items.length) && <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="w-full border-t border-[#edf1ee] px-4 py-2.5 text-xs font-bold text-[#16845c] transition hover:bg-[#f5faf7] disabled:opacity-60">{loadingMore ? "Loading..." : "Load older notifications"}</button>}
           </div>
         </div>
       </>}
@@ -1521,7 +1893,7 @@ function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
   );
 }
 
-function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => void }) {
+function ChatPanel({ bookingId, onClose, onSos }: { bookingId: number; onClose: () => void; onSos?: () => void }) {
   const [thread, setThread] = useState<ChatThread | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -1535,9 +1907,20 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
 
-  const load = useCallback(async () => {
+  const lastMessageId = useRef(0);
+  const load = useCallback(async (afterId = 0) => {
     try {
-      setThread(await api(`/bookings/${bookingId}/messages`));
+      const url = afterId > 0
+        ? `/bookings/${bookingId}/messages?after_id=${afterId}`
+        : `/bookings/${bookingId}/messages`;
+      const next = await api(url);
+      setThread((current) => {
+        if (!afterId || !current) return next;
+        const seen = new Set(current.messages.map((entry) => entry.id));
+        const fresh = (next.messages as ChatMessage[]).filter((entry) => !seen.has(entry.id));
+        return fresh.length ? { ...current, messages: [...current.messages, ...fresh], status: next.status } : current;
+      });
+      if (next.messages.length) lastMessageId.current = next.messages[next.messages.length - 1].id;
       setError("");
     } catch (errorObject) {
       setError(errorObject instanceof Error ? errorObject.message : "Could not load chat");
@@ -1546,11 +1929,24 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
 
   useEffect(() => {
     let active = true;
+    lastMessageId.current = 0;
     api(`/bookings/${bookingId}/messages`)
-      .then((data) => { if (active) { setThread(data); setError(""); } })
-      .catch((errorObject: unknown) => { if (active) setError(errorObject instanceof Error ? errorObject.message : "Could not load chat"); });
-    const timer = window.setInterval(() => { void load(); }, 5000);
-    return () => { active = false; window.clearInterval(timer); };
+      .then((next) => {
+        if (!active) return;
+        setThread(next);
+        setError("");
+        if (next.messages.length) lastMessageId.current = next.messages[next.messages.length - 1].id;
+      })
+      .catch((errorObject: unknown) => {
+        if (active) setError(errorObject instanceof Error ? errorObject.message : "Could not load chat");
+      });
+    // Poll only for newer messages, and only while the tab is visible.
+    const refresh = () => {
+      if (document.visibilityState === "visible") void load(lastMessageId.current);
+    };
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [bookingId, load]);
 
   useEffect(() => {
@@ -1565,7 +1961,7 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
     try {
       await api(`/bookings/${bookingId}/messages`, { method: "POST", body: JSON.stringify({ body }) });
       setText("");
-      await load();
+      await load(lastMessageId.current);
     } catch (errorObject) {
       setError(errorObject instanceof Error ? errorObject.message : "Could not send message");
     } finally {
@@ -1590,6 +1986,7 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
               {thread && <p className="mt-1 text-xs text-[#d4e0d8]">{thread.ride.origin} → {thread.ride.destination}</p>}
               {thread && <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#cfe0d5]"><span className="inline-flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{formatDeparture(thread.ride.departure_time)}</span><span className="font-bold text-[#a6e5bb]">{priceLabel(thread.ride)}</span></p>}
             </div>
+            {onSos && <button type="button" aria-label="Open emergency safety options" onClick={onSos} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-rose-300/50 bg-rose-500/25 px-3 text-xs font-bold text-rose-50 transition hover:bg-rose-500/40"><Icon name="siren" className="h-4 w-4" />SOS</button>}
             <button type="button" aria-label="Close chat" onClick={onClose} className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20"><Icon name="close" className="h-4 w-4" /></button>
           </div>
         </div>
@@ -1608,13 +2005,18 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
           {thread?.messages.map((message, index) => {
             const previous = thread.messages[index - 1];
             const sameSender = previous?.sender_id === message.sender_id;
-            return <div key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"} ${sameSender ? "mt-1" : "mt-3"}`}>
-              <div className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${message.mine ? "rounded-br-md bg-[#16845c] text-white" : "rounded-bl-md border border-[#e2e9e3] bg-white text-[#243a30]"}`}>
-                <p className="whitespace-pre-wrap break-words">{message.body}</p>
-                <p className={`mt-1 text-[10px] ${message.mine ? "text-white/70" : "text-[#7a8b82]"}`}>{new Date(message.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
+            const newDay = !previous || dayKey(previous.created_at) !== dayKey(message.created_at);
+            return <div key={message.id}>
+              {newDay && <div className="my-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wide text-[#7a8b82]"><span className="h-px flex-1 bg-[#dde6e0]" /><span>{formatChatDay(message.created_at)}</span><span className="h-px flex-1 bg-[#dde6e0]" /></div>}
+              <div className={`flex ${message.mine ? "justify-end" : "justify-start"} ${sameSender && !newDay ? "mt-1" : "mt-2"}`}>
+                <div className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${message.mine ? "rounded-br-md bg-[#16845c] text-white" : "rounded-bl-md border border-[#e2e9e3] bg-white text-[#243a30]"}`}>
+                  <p className="whitespace-pre-wrap break-words">{message.body}</p>
+                  <p className={`mt-1 text-[10px] ${message.mine ? "text-white/70" : "text-[#7a8b82]"}`}>{new Date(message.created_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
+                </div>
               </div>
             </div>;
           })}
+          {sending && <p className="mt-2 text-right text-[10px] font-semibold text-[#65766c]">Sending...</p>}
         </div>
         {chatOpen ? <>
           <div className="flex gap-2 overflow-x-auto border-t border-[#e2e9e3] bg-white px-4 pt-3">
@@ -1630,11 +2032,79 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
   );
 }
 
+function ReviewDialog({ bookingId, name, role, onClose, onReviewed }: { bookingId: number; name: string; role: "driver" | "passenger"; onClose: () => void; onReviewed: () => Promise<void> }) {
+  const [rating, setRating] = useState(0);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape" && !busy) onClose(); };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => { document.body.style.overflow = previousOverflow; window.removeEventListener("keydown", closeOnEscape); };
+  }, [busy, onClose]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!rating) { setError("Choose a rating from 1 to 5 stars."); return; }
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/bookings/${bookingId}/review`, { method: "POST", body: JSON.stringify({ rating, comment: comment.trim() || null }) });
+      await onReviewed();
+    } catch (errorObject) {
+      setError(errorObject instanceof Error ? errorObject.message : "Could not post your review. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[70] grid items-start justify-center overflow-y-auto bg-slate-950/60 px-4 py-4 backdrop-blur-sm sm:place-items-center sm:py-8" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+      <form role="dialog" aria-modal="true" aria-labelledby="review-dialog-title" onSubmit={submit} className="my-auto w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl sm:p-7">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-700">Review</p>
+            <h2 id="review-dialog-title" className="mt-1 text-xl font-extrabold">{role === "driver" ? `How was your ride with ${name}?` : `How was ${name} as a passenger?`}</h2>
+          </div>
+          <button type="button" aria-label="Close review dialog" onClick={onClose} disabled={busy} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-800"><Icon name="close" className="h-4 w-4" /></button>
+        </div>
+        <fieldset className="mt-5">
+          <legend className="text-sm font-semibold text-[#31443a]">Your rating</legend>
+          <div className="mt-2 flex items-center gap-1.5">
+            {[1, 2, 3, 4, 5].map((value) => (
+              <button key={value} type="button" aria-label={`${value} ${value === 1 ? "star" : "stars"}`} aria-pressed={rating >= value} onClick={() => setRating(value)} className={`grid h-11 w-11 place-items-center rounded-xl border transition ${rating >= value ? "border-[#f2b33d] bg-amber-50 text-[#c98a16]" : "border-[#e2e9e3] text-[#a8b5ad] hover:border-[#f2b33d]"}`}>
+                <Icon name="star" className={`h-6 w-6 ${rating >= value ? "fill-[#f2b33d]" : ""}`} />
+              </button>
+            ))}
+            <span className="ml-2 text-sm font-bold text-[#5d7067]" aria-live="polite">{rating ? `${rating}/5` : ""}</span>
+          </div>
+        </fieldset>
+        <label className="mt-4 block text-sm font-semibold text-[#31443a]">Comment <span className="font-normal text-slate-500">(optional)</span>
+          <textarea value={comment} onChange={(event) => setComment(event.target.value)} maxLength={500} rows={3} placeholder={role === "driver" ? "Was the ride safe and on time?" : "Was the passenger on time and respectful?"} className="input mt-2 resize-none" />
+        </label>
+        {error && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
+        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button type="button" onClick={onClose} disabled={busy} className="btn btn-outline">Cancel</button>
+          <button disabled={busy || !rating} className="btn btn-primary">{busy ? "Posting..." : "Post review"}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navigate: (page: Page) => void }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [chatBookingId, setChatBookingId] = useState<number | null>(null);
+  const [sosBookingId, setSosBookingId] = useState<number | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<{ bookingId: number; name: string; role: "driver" | "passenger" } | null>(null);
+  const [tab, setTab] = useState<"all" | "offered" | "bookings" | "incoming" | "history">("all");
+  const [confirm, setConfirm] = useState<{ key: string; path: string; success: string; title: string; message: string } | null>(null);
+  const [policy, setPolicy] = useState<CancellationPolicy | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -1653,12 +2123,18 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
       .finally(() => setLoading(false));
   }, [setMessage]);
 
-  async function action(key: string, path: string, success: string, confirmText?: string) {
-    if (confirmText && !window.confirm(confirmText)) return;
+  useEffect(() => {
+    let active = true;
+    api("/cancellation-policy").then((result) => { if (active) setPolicy(result); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  async function action(key: string, path: string, success: string) {
     setBusy(key);
     try {
       await api(path, { method: "POST" });
       setMessage(success);
+      setConfirm(null);
       await load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Action failed", "error");
@@ -1666,6 +2142,23 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
       setBusy(null);
     }
   }
+
+  const [now] = useState(() => Date.now());
+  const hasDeparted = (ride: Ride) => new Date(ride.departure_time).getTime() < now;
+  const canReview = (status: string, ride: Ride, reviewed?: boolean) => status === "accepted" && !reviewed && hasDeparted(ride);
+  const historyBookings = data ? data.bookings.filter((booking) =>
+    ["cancelled", "rejected"].includes(booking.status) || (booking.status === "accepted" && hasDeparted(booking.ride))) : [];
+  const historyOffered = data ? data.offered_rides.filter((ride) => ride.status === "cancelled" || hasDeparted(ride)) : [];
+  const activeBookings = data ? data.bookings.filter((booking) => ["requested", "accepted"].includes(booking.status)).length : 0;
+  const pendingIncoming = data ? data.incoming_bookings.filter((booking) => booking.status === "requested").length : 0;
+  const upcomingOffered = data ? data.offered_rides.filter((ride) => ride.status === "scheduled" && !hasDeparted(ride)).length : 0;
+  const dashboardTabs = data ? [
+    { id: "all" as const, label: "All activity", count: data.offered_rides.length + data.bookings.length + data.incoming_bookings.length },
+    { id: "offered" as const, label: "Offered rides", count: data.offered_rides.length },
+    { id: "bookings" as const, label: "My bookings", count: data.bookings.length },
+    { id: "incoming" as const, label: "Requests to review", count: data.incoming_bookings.length },
+    { id: "history" as const, label: "History", count: historyBookings.length + historyOffered.length },
+  ] : [];
 
   return (
     <main className="page-shell max-w-7xl">
@@ -1678,13 +2171,26 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
         <button type="button" onClick={() => { setLoading(true); void load(); }} disabled={loading} className="btn btn-outline btn-sm"><Icon name="refresh" className="h-4 w-4" />Refresh</button>
       </div>
 
+      {data && <>
+        <section className="mt-6 grid gap-3 sm:grid-cols-3" aria-label="Ride summary">
+          <article className="stat-tile"><span className="stat-tile-icon"><Icon name="car" className="h-5 w-5" /></span><div><p className="text-2xl font-extrabold">{upcomingOffered}</p><p className="text-xs font-bold text-[#5d7067]">Upcoming offered rides</p></div></article>
+          <article className="stat-tile"><span className="stat-tile-icon"><Icon name="route" className="h-5 w-5" /></span><div><p className="text-2xl font-extrabold">{activeBookings}</p><p className="text-xs font-bold text-[#5d7067]">Active seat requests</p></div></article>
+          <article className={`stat-tile ${pendingIncoming ? "stat-tile-attention" : ""}`}><span className="stat-tile-icon"><Icon name="bell" className="h-5 w-5" /></span><div><p className="text-2xl font-extrabold">{pendingIncoming}</p><p className="text-xs font-bold text-[#5d7067]">Requests waiting for you</p></div></article>
+        </section>
+        <div className="segmented mt-5 w-full overflow-x-auto sm:w-auto" role="tablist" aria-label="My rides sections">
+          {dashboardTabs.map((item) => (
+            <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} onClick={() => setTab(item.id)} className={`segmented-item ${tab === item.id ? "segmented-item-active" : ""}`}>{item.label} <span className="rounded-full bg-black/[0.06] px-1.5 text-[11px]">{item.count}</span></button>
+          ))}
+        </div>
+      </>}
+
       {loading && !data && <div className="mt-8 grid gap-5 lg:grid-cols-2">
         {[1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true"><div className="skeleton h-5 w-1/2" /><div className="skeleton mt-3 h-4 w-2/3" /><div className="skeleton mt-5 h-9 w-32 rounded-xl" /></div>)}
         <p className="sr-only" role="status">Loading your rides...</p>
       </div>}
 
-      {data && <div className="mt-8 grid gap-6 lg:grid-cols-2">
-        <section className="card p-5 sm:p-6">
+      {data && <div className="mt-5 grid gap-6 lg:grid-cols-2">
+        {(tab === "all" || tab === "offered") && <section className="card p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">Offered rides</h2>
             <span className="badge badge-slate">{data.offered_rides.length}</span>
@@ -1697,16 +2203,18 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(ride.departure_time)}</p>
             <p className="mt-1 text-sm text-[#65766c]">{ride.available_seats} of {ride.total_seats ?? ride.available_seats} seats available</p>
             <p className="mt-1 text-sm font-semibold text-[#126b4b]">{priceLabel(ride)}</p>
-            {ride.status === "scheduled" && <button disabled={busy === `ride-${ride.id}`} onClick={() => action(`ride-${ride.id}`, `/rides/${ride.id}/cancel`, "Ride cancelled", "Cancel this ride? Accepted and pending bookings will also be cancelled.")} className="btn btn-danger btn-sm mt-3">{busy === `ride-${ride.id}` ? "Cancelling..." : "Cancel ride"}</button>}
+            {ride.status === "scheduled" && <button disabled={busy === `ride-${ride.id}`} onClick={() => setConfirm({ key: `ride-${ride.id}`, path: `/rides/${ride.id}/cancel`, success: "Ride cancelled", title: "Cancel this ride?", message: "Accepted and pending bookings for this ride will also be cancelled. Commuters will get a notification." })} className="btn btn-danger btn-sm mt-3">{busy === `ride-${ride.id}` ? "Cancelling..." : "Cancel ride"}</button>}
           </article>)}
-            {!data.offered_rides.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
-              <p className="text-sm text-[#64766c]">You have not offered any rides yet.</p>
-              <button onClick={() => navigate("offer")} className="btn btn-soft btn-sm mt-3">Offer a ride</button>
+            {!data.offered_rides.length && <div className="empty-state">
+              <span className="empty-state-icon"><Icon name="car" className="h-6 w-6" /></span>
+              <p className="font-bold text-[#31443a]">You have not offered any rides yet.</p>
+              <p className="mt-1 text-sm text-[#64766c]">Register your vehicle and publish a commute route to share seats.</p>
+              <button onClick={() => navigate("offer")} className="btn btn-soft btn-sm mt-4">Offer a ride</button>
             </div>}
           </div>
-        </section>
+        </section>}
 
-        <section className="card p-5 sm:p-6">
+        {(tab === "all" || tab === "bookings") && <section className="card p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">My bookings</h2>
             <span className="badge badge-slate">{data.bookings.length}</span>
@@ -1719,20 +2227,25 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
             <p className="mt-1 text-sm text-[#65766c]">With {booking.ride.driver_name} · <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
             {booking.status === "accepted" && booking.driver_phone && <a href={`tel:${booking.driver_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call driver · {booking.driver_phone}</a>}
+            {canReview(booking.status, booking.ride, booking.reviewed) && <button type="button" onClick={() => setReviewTarget({ bookingId: booking.id, name: booking.ride.driver_name, role: "driver" })} className="btn btn-outline btn-sm mt-2"><Icon name="star" className="h-4 w-4" />Rate your driver</button>}
+            {booking.status === "accepted" && booking.reviewed && <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#16845c]"><Icon name="check" className="h-3.5 w-3.5" />You reviewed this ride</p>}
             {["requested", "accepted"].includes(booking.status) && <div className="mt-3 flex flex-wrap gap-2">
               <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with driver"}</button>
-              <button disabled={busy === `booking-${booking.id}`} onClick={() => action(`booking-${booking.id}`, `/bookings/${booking.id}/cancel`, "Booking cancelled", "Cancel this booking?")} className="btn btn-danger btn-sm">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>
+              {booking.status === "accepted" && <button type="button" onClick={() => setSosBookingId(booking.id)} className="btn btn-sm border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"><Icon name="siren" className="h-4 w-4" />SOS</button>}
+              <button disabled={busy === `booking-${booking.id}`} onClick={() => setConfirm({ key: `booking-${booking.id}`, path: `/bookings/${booking.id}/cancel`, success: "Booking cancelled", title: "Cancel this booking?", message: "The driver will be notified. You can request another ride any time." })} className="btn btn-danger btn-sm">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>
             </div>}
-            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} />}
+            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} onSos={() => setSosBookingId(booking.id)} />}
           </article>)}
-            {!data.bookings.length && <div className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center">
-              <p className="text-sm text-[#64766c]">You have not requested a seat yet.</p>
-              <button onClick={() => navigate("find")} className="btn btn-soft btn-sm mt-3">Find a ride</button>
+            {!data.bookings.length && <div className="empty-state">
+              <span className="empty-state-icon"><Icon name="route" className="h-6 w-6" /></span>
+              <p className="font-bold text-[#31443a]">You have not requested a seat yet.</p>
+              <p className="mt-1 text-sm text-[#64766c]">Search for a ride on your route and send a request.</p>
+              <button onClick={() => navigate("find")} className="btn btn-soft btn-sm mt-4">Find a ride</button>
             </div>}
           </div>
-        </section>
+        </section>}
 
-        <section className="card p-5 sm:p-6 lg:col-span-2">
+        {(tab === "all" || tab === "incoming") && <section className="card p-5 sm:p-6 lg:col-span-2">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">Incoming booking requests</h2>
             <span className="badge badge-slate">{data.incoming_bookings.length}</span>
@@ -1746,19 +2259,64 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
             <p className="mt-1 text-sm text-[#65766c]">Fare: <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
             {booking.status === "accepted" && booking.passenger_phone && <a href={`tel:${booking.passenger_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call passenger · {booking.passenger_phone}</a>}
+            {canReview(booking.status, booking.ride, booking.reviewed) && <button type="button" onClick={() => setReviewTarget({ bookingId: booking.id, name: booking.passenger_name, role: "passenger" })} className="btn btn-outline btn-sm mt-2"><Icon name="star" className="h-4 w-4" />Rate passenger</button>}
+            {booking.status === "accepted" && booking.reviewed && <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#16845c]"><Icon name="check" className="h-3.5 w-3.5" />You reviewed this passenger</p>}
             {["requested", "accepted"].includes(booking.status) && <div className="mt-4 flex flex-wrap gap-2">
               {booking.status === "requested" && <>
-                <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=true`, "Booking accepted")} className="btn btn-emerald btn-sm">Accept</button>
-                <button disabled={busy === `decide-${booking.id}`} onClick={() => action(`decide-${booking.id}`, `/bookings/${booking.id}/decision?accepted=false`, "Booking rejected")} className="btn btn-outline btn-sm">Reject</button>
+                <button disabled={busy === `decide-${booking.id}`} onClick={() => setConfirm({ key: `decide-${booking.id}`, path: `/bookings/${booking.id}/decision?accepted=true`, success: "Booking accepted", title: "Accept this booking?", message: `Accept ${booking.passenger_name} for ${booking.ride.origin} → ${booking.ride.destination}? A seat will be reserved and both phone numbers will be shared.` })} className="btn btn-emerald btn-sm">Accept</button>
+                <button disabled={busy === `decide-${booking.id}`} onClick={() => setConfirm({ key: `decide-${booking.id}`, path: `/bookings/${booking.id}/decision?accepted=false`, success: "Booking rejected", title: "Decline this request?", message: `${booking.passenger_name} will be notified that this seat is not available.` })} className="btn btn-outline btn-sm">Reject</button>
               </>}
               <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with passenger"}</button>
+              {booking.status === "accepted" && <button type="button" onClick={() => setSosBookingId(booking.id)} className="btn btn-sm border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"><Icon name="siren" className="h-4 w-4" />SOS</button>}
             </div>}
-            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} />}
+            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} onSos={() => setSosBookingId(booking.id)} />}
           </article>)}
             {!data.incoming_bookings.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center text-sm text-[#64766c] md:col-span-2">New booking requests for your rides will show here.</p>}
           </div>
-        </section>
+        </section>}
+
+        {tab === "history" && <section className="card p-5 sm:p-6 lg:col-span-2">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">Booking history</h2>
+            <span className="badge badge-slate">{historyBookings.length + historyOffered.length}</span>
+          </div>
+          <p className="mt-1 text-sm text-[#65766c]">Past rides, cancelled rides, and requests that were declined or cancelled.</p>
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
+            {historyBookings.map((booking) => <article key={`history-booking-${booking.id}`} className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <p className="font-bold leading-snug">{booking.ride.origin} → {booking.ride.destination}</p>
+                <span className={badgeTone(booking.status)}>{pretty(booking.status)}</span>
+              </div>
+              <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
+              <p className="mt-1 text-sm text-[#65766c]">Seat request with {booking.ride.driver_name} · <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
+            </article>)}
+            {historyOffered.map((ride) => <article key={`history-ride-${ride.id}`} className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <p className="font-bold leading-snug">{ride.origin} → {ride.destination}</p>
+                <span className={badgeTone(ride.status)}>{ride.status === "scheduled" && hasDeparted(ride) ? "completed" : pretty(ride.status)}</span>
+              </div>
+              <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(ride.departure_time)}</p>
+              <p className="mt-1 text-sm text-[#65766c]">Offered ride · <span className="font-semibold text-[#126b4b]">{priceLabel(ride)}</span></p>
+            </article>)}
+            {!historyBookings.length && !historyOffered.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center text-sm text-[#64766c] md:col-span-2">Your completed rides, cancelled bookings, and declined requests will show here.</p>}
+          </div>
+        </section>}
       </div>}
+
+      {policy && <section className="card mt-6 p-5 sm:p-6" aria-label="Cancellation policy">
+        <div className="flex items-start gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-[#16845c]"><Icon name="shield" className="h-5 w-5" /></span>
+          <div>
+            <h2 className="text-base font-extrabold">Cancellation policy</h2>
+            <p className="mt-1 text-sm text-[#65766c]">{policy.summary}</p>
+          </div>
+        </div>
+        <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm leading-6 text-[#5d7067]">{policy.rules.map((rule) => <li key={rule}>{rule}</li>)}</ul>
+      </section>}
+
+      {confirm && <ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.title.startsWith("Accept") ? "Accept booking" : confirm.title.startsWith("Decline") ? "Decline request" : "Yes, cancel"} busy={busy === confirm.key} onCancel={() => { if (!busy) setConfirm(null); }} onConfirm={() => void action(confirm.key, confirm.path, confirm.success)} />}
+      {sosBookingId !== null && <SosDialog bookingId={sosBookingId} onClose={() => setSosBookingId(null)} onAlerted={() => setMessage("Safety alert sent. Your ride partner has been notified. Call 112 if you are in danger.", "info")} />}
+      {reviewTarget && <ReviewDialog bookingId={reviewTarget.bookingId} name={reviewTarget.name} role={reviewTarget.role} onClose={() => setReviewTarget(null)} onReviewed={async () => { setReviewTarget(null); setMessage("Thanks! Your review was posted."); await load(); }} />}
     </main>
   );
 }
@@ -1768,6 +2326,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
     profile: { preferred_time: string | null; phone: string | null; workplace_id: number | null; workplace_name: string | null; company: string | null } | null;
     vehicle: Vehicle | null;
     verification_status: string;
+    rating?: { average: number | null; count: number };
   } | null>(null);
   const [workplaces, setWorkplaces] = useState<{ id: number; name: string }[]>([]);
   const [workplaceName, setWorkplaceName] = useState("");
@@ -1785,6 +2344,8 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   const [workplaceCode, setWorkplaceCode] = useState("");
   const [workplaceSending, setWorkplaceSending] = useState(false);
   const [workplaceVerifying, setWorkplaceVerifying] = useState(false);
+  const [tab, setTab] = useState<"account" | "workplace" | "driver">("account");
+  const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
   const licenseFormRef = useRef<HTMLFormElement>(null);
   const photoFormRef = useRef<HTMLFormElement>(null);
 
@@ -1864,11 +2425,11 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
   }
 
   async function removePhoto() {
-    if (!window.confirm("Remove your profile photo?")) return;
     setPhotoUploading(true);
     try {
       const result = await api("/profile/photo", { method: "DELETE" });
       setUser(result.user);
+      setConfirmRemovePhoto(false);
       setMessage("Profile photo removed.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not remove profile photo", "error"); }
     finally { setPhotoUploading(false); }
@@ -1995,11 +2556,19 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
           <div className="mt-2 flex flex-wrap gap-2">
             <span className="badge badge-slate">{pretty(user.role)}</span>
             <span className={badgeTone(verificationStatus)}>{verificationStatus === "approved" ? "Workplace verified" : `Verification ${pretty(verificationStatus)}`}</span>
+            {profile?.rating && profile.rating.count > 0 && <span className="badge inline-flex items-center gap-1 border-[#f1d9a8] bg-amber-50 text-[#8a5a0b]"><Icon name="star" className="h-3.5 w-3.5 fill-[#f2b33d] text-[#e2a43a]" />{profile.rating.average?.toFixed(1)} · {profile.rating.count} {profile.rating.count === 1 ? "review" : "reviews"}</span>}
           </div>
         </div>
       </div>}
 
-      <div className="mt-7 grid gap-6 md:grid-cols-2">
+      <div className="segmented mt-6 w-full overflow-x-auto sm:w-auto" role="tablist" aria-label="Profile sections">
+        {([["account", "Account"], ["workplace", "Workplace verification"], ["driver", profile?.vehicle ? "Driver & vehicle" : "Become a driver"]] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`segmented-item ${tab === id ? "segmented-item-active" : ""}`}>{label}</button>
+        ))}
+      </div>
+
+      <div className="mt-5 grid gap-6 md:grid-cols-2">
+        {tab === "account" && <>
         <section className="card self-start p-5 sm:p-6">
           <h2 className="text-lg font-extrabold">Profile photo</h2>
           <p className="mt-1 text-sm text-[#65766c]">Add a clear photo of your face. It shows in the header and on your profile when you sign in.</p>
@@ -2009,7 +2578,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
               <input name="file" type="file" accept="image/jpeg,image/png,image/webp" required aria-label="Profile photo file" className="input min-w-0 flex-1" />
               <button disabled={photoUploading} className="btn btn-emerald btn-sm shrink-0">{photoUploading ? "Uploading..." : user?.photo_url ? "Change photo" : "Upload photo"}</button>
             </form>
-            {user?.photo_url && <button type="button" onClick={removePhoto} disabled={photoUploading} className="btn btn-outline btn-sm shrink-0">Remove</button>}
+            {user?.photo_url && <button type="button" onClick={() => setConfirmRemovePhoto(true)} disabled={photoUploading} className="btn btn-outline btn-sm shrink-0">Remove</button>}
           </div>
           <p className="mt-2 text-xs text-slate-500">JPG, PNG, or WebP, up to 2 MB.</p>
         </section>
@@ -2033,7 +2602,9 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
           </label>
           <button disabled={profileSaving} className="btn btn-primary mt-5">{profileSaving ? "Saving..." : "Save profile"}</button>
         </form>
+        </>}
 
+        {tab === "workplace" && <>
         <section className="card p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-extrabold">Workplace verification</h2>
@@ -2071,8 +2642,9 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
             <button className="btn btn-emerald btn-sm">Verify email</button>
           </form>}
         </section>
+        </>}
 
-        <section className="card p-5 sm:p-6 md:col-span-2">
+        {tab === "driver" && <section className="card p-5 sm:p-6 md:col-span-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="eyebrow">Driver onboarding</p>
@@ -2138,8 +2710,10 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
             </>}
             <p className="mt-2 text-xs text-slate-500">Maximum file size: 5 MB. Your licence is stored privately and visible only to administrators.</p>
           </div>}
-        </section>
+        </section>}
       </div>
+
+      {confirmRemovePhoto && <ConfirmDialog title="Remove your profile photo?" message="Your profile will show your initial instead. You can upload a new photo at any time." confirmLabel="Remove photo" busy={photoUploading} onCancel={() => { if (!photoUploading) setConfirmRemovePhoto(false); }} onConfirm={() => void removePhoto()} />}
     </main>
   );
 }
@@ -2184,37 +2758,114 @@ type AdminOverview = {
     scheduled_rides: number;
     total_bookings: number;
     pending_bookings: number;
+    verified_percent?: number;
   };
   pending_verifications: AdminVerification[];
   pending_licenses: AdminLicense[];
   recent_users: { id: number; name: string; role: string; company: string | null; is_verified: boolean; phone: string | null }[];
 };
+type AdminAnalytics = {
+  days: number;
+  totals: {
+    users: number;
+    new_users_7d: number;
+    verified_users: number;
+    drivers: number;
+    rides: number;
+    scheduled_rides: number;
+    completed_rides: number;
+    cancelled_rides: number;
+    bookings: number;
+    accepted_bookings: number;
+    cancelled_bookings: number;
+    pending_bookings: number;
+    reviews: number;
+    average_rating: number | null;
+    sos_events: number;
+    sos_events_7d: number;
+  };
+  daily: { date: string; new_users: number; rides: number; bookings: number }[];
+  booking_status: Record<string, number>;
+  top_routes: { origin: string; destination: string; rides: number; bookings: number }[];
+  recent_sos: { id: number; user_id: number; user_name: string; ride_id: number | null; booking_id: number | null; created_at: string }[];
+};
+type AdminUser = { id: number; name: string; email: string | null; phone: string | null; role: string; company: string | null; is_verified: boolean; status: string };
+type AuditItem = { id: number; actor_id: number | null; action: string; target_type: string | null; target_id: string | null; ip_address: string | null; detail: Record<string, unknown> | null; created_at: string };
 
 function Admin({ setMessage }: { setMessage: MessageHandler }) {
   const [data, setData] = useState<AdminOverview | null>(null);
+  const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [verificationSearch, setVerificationSearch] = useState("");
+  const [licenseSearch, setLicenseSearch] = useState("");
+  const [confirm, setConfirm] = useState<{ kind: "verification" | "license"; id: number; approved: boolean; name: string } | null>(null);
+  const [userQuery, setUserQuery] = useState("");
+  const [usersData, setUsersData] = useState<{ total: number; items: AdminUser[] } | null>(null);
+  const [auditItems, setAuditItems] = useState<AuditItem[]>([]);
+  const [auditExpanded, setAuditExpanded] = useState(false);
 
   const reload = useCallback(async () => {
     try {
       setData(await api("/admin/overview"));
+      setAnalytics(await api("/admin/analytics?days=14"));
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"); }
     finally { setLoading(false); }
   }, [setMessage]);
 
-  useEffect(() => {
-    api("/admin/overview")
-      .then(setData)
-      .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"))
-      .finally(() => setLoading(false));
+  const loadAudit = useCallback(async () => {
+    try {
+      const result = await api(`/admin/audit-logs?limit=${auditExpanded ? 50 : 12}`);
+      setAuditItems(result.items);
+    } catch {
+      // The audit list is secondary; the rest of the dashboard still works.
+    }
+  }, [auditExpanded]);
+
+  const loadUsers = useCallback(async (query: string) => {
+    try {
+      const params = new URLSearchParams({ limit: "10" });
+      if (query.trim()) params.set("q", query.trim());
+      setUsersData(await api(`/admin/users?${params}`));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load users", "error"); }
   }, [setMessage]);
+
+  useEffect(() => {
+    let active = true;
+    api("/admin/overview")
+      .then((result) => { if (active) setData(result); })
+      .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"))
+      .finally(() => { if (active) setLoading(false); });
+    api("/admin/analytics?days=14")
+      .then((result) => { if (active) setAnalytics(result); })
+      .catch(() => { /* Analytics is secondary; the rest of the dashboard still works. */ });
+    return () => { active = false; };
+  }, [setMessage]);
+
+  useEffect(() => {
+    let active = true;
+    api(`/admin/audit-logs?limit=${auditExpanded ? 50 : 12}`)
+      .then((result) => { if (active) setAuditItems(result.items); })
+      .catch(() => { /* Secondary panel. */ });
+    return () => { active = false; };
+  }, [auditExpanded]);
+
+  useEffect(() => {
+    let active = true;
+    api("/admin/users?limit=10")
+      .then((result) => { if (active) setUsersData(result); })
+      .catch(() => { /* Users table stays empty until a search. */ });
+    return () => { active = false; };
+  }, []);
 
   async function decide(id: number, approved: boolean) {
     setBusy(`verification-${id}`);
     try {
       await api(`/admin/verifications/${id}/decision?approved=${approved}`, { method: "POST" });
       setMessage(approved ? "Workplace verification approved." : "Workplace verification rejected.");
+      setConfirm(null);
       await reload();
+      await loadAudit();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Decision failed", "error"); }
     finally { setBusy(null); }
   }
@@ -2224,9 +2875,31 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
     try {
       await api(`/admin/licenses/${id}/decision?approved=${approved}`, { method: "POST" });
       setMessage(approved ? "Driving licence approved." : "Driving licence rejected.");
+      setConfirm(null);
       await reload();
+      await loadAudit();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Decision failed", "error"); }
     finally { setBusy(null); }
+  }
+
+  const filteredVerifications = useMemo(() => {
+    const term = verificationSearch.trim().toLowerCase();
+    if (!data || !term) return data?.pending_verifications ?? [];
+    return data.pending_verifications.filter((item) =>
+      [item.name, item.email, item.phone, item.company, item.work_email, item.evidence].some((value) => value?.toLowerCase().includes(term)),
+    );
+  }, [data, verificationSearch]);
+  const filteredLicenses = useMemo(() => {
+    const term = licenseSearch.trim().toLowerCase();
+    if (!data || !term) return data?.pending_licenses ?? [];
+    return data.pending_licenses.filter((item) =>
+      [item.owner_name, item.owner_email, item.owner_phone, item.company, item.make, item.model, item.registration_number].some((value) => value?.toLowerCase().includes(term)),
+    );
+  }, [data, licenseSearch]);
+
+  function searchUsers(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void loadUsers(userQuery);
   }
 
   async function openLicense(id: number) {
@@ -2251,11 +2924,13 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
   }
 
   const stats = data?.stats;
+  const analyticsMax = analytics ? Math.max(1, ...analytics.daily.map((day) => Math.max(day.new_users, day.rides, day.bookings))) : 1;
+  const analyticsPeak = analytics ? Math.max(0, ...analytics.daily.map((day) => day.new_users + day.rides + day.bookings)) : 0;
   const statCards = stats ? [
     { label: "Pending approvals", value: stats.pending_approvals, hint: "Needs your review", tone: "amber", icon: "alert" as const },
     { label: "Workplace verifications", value: stats.pending_verifications, hint: "Pending requests", tone: "amber", icon: "building" as const },
     { label: "Driving licences", value: stats.pending_licenses, hint: "Documents to review", tone: "amber", icon: "shield" as const },
-    { label: "Total users", value: stats.total_users, hint: `${stats.verified_users} verified`, tone: "slate", icon: "users" as const },
+    { label: "Total users", value: stats.total_users, hint: `${stats.verified_users} verified · ${stats.verified_percent ?? 0}% of users`, tone: "slate", icon: "users" as const },
     { label: "Drivers", value: stats.total_drivers, hint: "Registered drivers", tone: "green", icon: "car" as const },
     { label: "Scheduled rides", value: stats.scheduled_rides, hint: `${stats.pending_bookings} booking requests`, tone: "green", icon: "route" as const },
   ] : [];
@@ -2295,6 +2970,89 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
           ))}
         </section>
 
+        {analytics && <section className="mt-10" id="analytics" aria-label="Platform analytics">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold">Platform analytics</h2>
+              <p className="mt-1 text-sm text-[#64766c]">Sign-ups, rides, bookings, reviews, and safety alerts from the last {analytics.days} days.</p>
+            </div>
+            <div className="flex flex-wrap gap-3 text-[11px] font-bold text-[#5d7067]">
+              <span className="inline-flex items-center gap-1.5"><span className="analytics-swatch bg-[#16845c]" />New users</span>
+              <span className="inline-flex items-center gap-1.5"><span className="analytics-swatch bg-[#4f8fbe]" />Rides</span>
+              <span className="inline-flex items-center gap-1.5"><span className="analytics-swatch bg-[#e2a43a]" />Bookings</span>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: "New users (7 days)", value: analytics.totals.new_users_7d, hint: `${analytics.totals.users} total · ${analytics.totals.verified_users} verified` },
+              { label: "Completed rides", value: analytics.totals.completed_rides, hint: `${analytics.totals.scheduled_rides} scheduled · ${analytics.totals.cancelled_rides} cancelled` },
+              { label: "Bookings", value: analytics.totals.bookings, hint: `${analytics.totals.accepted_bookings} accepted · ${analytics.totals.cancelled_bookings} cancelled` },
+              { label: "Reviews", value: analytics.totals.reviews, hint: analytics.totals.average_rating != null ? `${analytics.totals.average_rating.toFixed(1)} average rating` : "No ratings yet" },
+            ].map((card) => <article key={card.label} className="rounded-2xl border border-[#e2e9e3] bg-white p-4 shadow-sm">
+              <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#5d7067]">{card.label}</p>
+              <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#172b23]">{card.value}</p>
+              <p className="mt-1 text-xs font-semibold text-[#65766c]">{card.hint}</p>
+            </article>)}
+          </div>
+
+          <div className="card mt-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-extrabold">Daily activity</h3>
+              <span className="text-xs font-semibold text-[#7a8b82]">Peak day: {analyticsPeak} {analyticsPeak === 1 ? "activity" : "activities"}</span>
+            </div>
+            <div
+              className="analytics-chart mt-4"
+              role="img"
+              aria-label={`Daily activity for the last ${analytics.days} days. ${analytics.daily.reduce((sum, day) => sum + day.new_users, 0)} new users, ${analytics.daily.reduce((sum, day) => sum + day.rides, 0)} rides, and ${analytics.daily.reduce((sum, day) => sum + day.bookings, 0)} bookings.`}
+            >
+              {analytics.daily.map((day) => (
+                <div key={day.date} className="analytics-day" title={`${day.date}: ${day.new_users} new users, ${day.rides} rides, ${day.bookings} bookings`}>
+                  <div className="analytics-bars">
+                    <span className="analytics-bar bg-[#16845c]" style={{ height: `${day.new_users ? Math.max(6, (day.new_users / analyticsMax) * 100) : 0}%` }} />
+                    <span className="analytics-bar bg-[#4f8fbe]" style={{ height: `${day.rides ? Math.max(6, (day.rides / analyticsMax) * 100) : 0}%` }} />
+                    <span className="analytics-bar bg-[#e2a43a]" style={{ height: `${day.bookings ? Math.max(6, (day.bookings / analyticsMax) * 100) : 0}%` }} />
+                  </div>
+                  <span className="analytics-day-label">{day.date.slice(5).replace("-", "/")}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="card p-5">
+              <h3 className="text-base font-extrabold">Bookings by status</h3>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {Object.entries(analytics.booking_status).length
+                  ? Object.entries(analytics.booking_status).map(([status, total]) => <span key={status} className="inline-flex items-center gap-2 rounded-full border border-[#e2e9e3] bg-[#fbfcfa] px-3 py-1.5 text-xs font-bold text-[#31443a]">{pretty(status)}<span className="rounded-full bg-[#e8f4eb] px-1.5 text-[#126b4b]">{total}</span></span>)
+                  : <p className="text-sm text-[#64766c]">No bookings yet.</p>}
+              </div>
+              <h3 className="mt-5 text-base font-extrabold">Frequent routes</h3>
+              <ul className="mt-3 space-y-2">
+                {analytics.top_routes.map((route) => <li key={`${route.origin}-${route.destination}`} className="flex items-center justify-between gap-3 rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] px-3 py-2 text-sm">
+                  <span className="min-w-0 truncate font-semibold text-[#31443a]">{route.origin} → {route.destination}</span>
+                  <span className="shrink-0 text-xs font-bold text-[#5d7067]">{route.rides} {route.rides === 1 ? "ride" : "rides"} · {route.bookings} {route.bookings === 1 ? "booking" : "bookings"}</span>
+                </li>)}
+                {!analytics.top_routes.length && <li className="text-sm text-[#64766c]">No routes published yet.</li>}
+              </ul>
+            </div>
+            <div className="card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-extrabold">Recent safety alerts</h3>
+                <span className={analytics.totals.sos_events_7d ? "badge badge-red" : "badge badge-green"}>{analytics.totals.sos_events_7d} in 7 days</span>
+              </div>
+              <p className="mt-1 text-xs text-[#7a8b82]">Alerts raised from ride chats. Notes and locations stay in the private safety record.</p>
+              <ul className="mt-3 space-y-2">
+                {analytics.recent_sos.map((alert) => <li key={alert.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] px-3 py-2 text-sm">
+                  <span className="font-semibold text-[#31443a]">{alert.user_name}</span>
+                  <span className="text-xs text-[#65766c]">{timeAgo(alert.created_at)} · {alert.booking_id ? `booking ${alert.booking_id}` : alert.ride_id ? `ride ${alert.ride_id}` : "general"}</span>
+                </li>)}
+                {!analytics.recent_sos.length && <li className="text-sm text-[#64766c]">No safety alerts recorded.</li>}
+              </ul>
+            </div>
+          </div>
+        </section>}
+
         <section className="mt-10" id="verifications">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -2303,7 +3061,14 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             </div>
             <a href="#licenses" className="btn btn-outline btn-sm">Go to licence reviews</a>
           </div>
-          <div className="mt-4 grid gap-4">{data.pending_verifications.map((item) => <article key={item.id} className="card p-5 sm:p-6">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <label className="w-full max-w-sm text-sm font-semibold">
+              <span className="sr-only">Search workplace verifications</span>
+              <input type="search" value={verificationSearch} onChange={(event) => setVerificationSearch(event.target.value)} placeholder="Search name, company, or work email" className="input !min-h-11" />
+            </label>
+            {verificationSearch && <p className="text-sm text-[#5d7067]" role="status">{filteredVerifications.length} of {data.pending_verifications.length} shown</p>}
+          </div>
+          <div className="mt-4 grid gap-4">{filteredVerifications.map((item) => <article key={item.id} className="card p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="font-bold">{item.name}</p>
@@ -2314,11 +3079,12 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             {item.work_email && <p className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-[#31443a]"><Icon name="mail" className="h-4 w-4 text-[#16845c]" />{item.work_email}</p>}
             <p className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-[#f7faf8] px-4 py-3 text-sm text-[#5d7067]">{item.evidence || "No evidence added"}</p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <button disabled={busy === `verification-${item.id}`} onClick={() => decide(item.id, true)} className="btn btn-emerald btn-sm">{busy === `verification-${item.id}` ? "Saving..." : "Approve"}</button>
-              <button disabled={busy === `verification-${item.id}`} onClick={() => decide(item.id, false)} className="btn btn-outline btn-sm">Reject</button>
+              <button disabled={busy === `verification-${item.id}`} onClick={() => setConfirm({ kind: "verification", id: item.id, approved: true, name: item.name })} className="btn btn-emerald btn-sm">{busy === `verification-${item.id}` ? "Saving..." : "Approve"}</button>
+              <button disabled={busy === `verification-${item.id}`} onClick={() => setConfirm({ kind: "verification", id: item.id, approved: false, name: item.name })} className="btn btn-outline btn-sm">Reject</button>
             </div>
           </article>)}
             {!data.pending_verifications.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending verification requests.</p>}
+            {data.pending_verifications.length > 0 && !filteredVerifications.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending verification matches “{verificationSearch}”.</p>}
           </div>
         </section>
 
@@ -2330,7 +3096,14 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             </div>
             <a href="#verifications" className="btn btn-outline btn-sm">Back to verifications</a>
           </div>
-          <div className="mt-4 grid gap-4">{data.pending_licenses.map((license) => <article key={license.id} className="card p-5 sm:p-6">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <label className="w-full max-w-sm text-sm font-semibold">
+              <span className="sr-only">Search driving licence reviews</span>
+              <input type="search" value={licenseSearch} onChange={(event) => setLicenseSearch(event.target.value)} placeholder="Search driver, company, or vehicle" className="input !min-h-11" />
+            </label>
+            {licenseSearch && <p className="text-sm text-[#5d7067]" role="status">{filteredLicenses.length} of {data.pending_licenses.length} shown</p>}
+          </div>
+          <div className="mt-4 grid gap-4">{filteredLicenses.map((license) => <article key={license.id} className="card p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="font-bold">{license.owner_name} · {[license.make, license.model].filter(Boolean).join(" ")}</p>
@@ -2342,34 +3115,82 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             </div>
             <div className="mt-4 flex flex-wrap gap-2">
               <button onClick={() => openLicense(license.id)} className="btn btn-outline btn-sm">View document</button>
-              <button disabled={busy === `license-${license.id}`} onClick={() => decideLicense(license.id, true)} className="btn btn-emerald btn-sm">{busy === `license-${license.id}` ? "Saving..." : "Approve"}</button>
-              <button disabled={busy === `license-${license.id}`} onClick={() => decideLicense(license.id, false)} className="btn btn-outline btn-sm">Reject</button>
+              <button disabled={busy === `license-${license.id}`} onClick={() => setConfirm({ kind: "license", id: license.id, approved: true, name: license.owner_name })} className="btn btn-emerald btn-sm">{busy === `license-${license.id}` ? "Saving..." : "Approve"}</button>
+              <button disabled={busy === `license-${license.id}`} onClick={() => setConfirm({ kind: "license", id: license.id, approved: false, name: license.owner_name })} className="btn btn-outline btn-sm">Reject</button>
             </div>
           </article>)}
             {!data.pending_licenses.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending driving licences.</p>}
+            {data.pending_licenses.length > 0 && !filteredLicenses.length && <p className="card border-dashed p-6 text-center text-sm text-[#64766c]">No pending licence matches “{licenseSearch}”.</p>}
           </div>
         </section>
 
         <section className="mt-10">
-          <h2 className="text-xl font-extrabold">Recent users</h2>
-          <div className="card mt-4 divide-y divide-[#edf1ee] p-2">
-            {data.recent_users.map((account) => <div key={account.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-3">
-              <div className="flex items-center gap-3">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#e3f2e8] text-xs font-extrabold text-[#126b4b]">{account.name.trim().charAt(0).toUpperCase()}</span>
-                <div>
-                  <p className="text-sm font-bold">{account.name}</p>
-                  <p className="text-xs text-[#65766c]">{account.company || "No company"}{account.phone ? ` · ${account.phone}` : ""}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="badge badge-slate">{pretty(account.role)}</span>
-                <span className={account.is_verified ? "badge badge-green" : "badge badge-amber"}>{account.is_verified ? "Verified" : "Unverified"}</span>
-              </div>
-            </div>)}
-            {!data.recent_users.length && <p className="p-4 text-center text-sm text-[#64766c]">No users yet.</p>}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold">Users</h2>
+              <p className="mt-1 text-sm text-[#64766c]">Search accounts by name, email, or phone number.</p>
+            </div>
+            <form onSubmit={searchUsers} className="flex w-full gap-2 sm:w-auto" role="search">
+              <label className="min-w-0 flex-1 sm:w-72">
+                <span className="sr-only">Search users</span>
+                <input type="search" value={userQuery} onChange={(event) => setUserQuery(event.target.value)} placeholder="Search users" className="input !min-h-11" />
+              </label>
+              <button className="btn btn-primary btn-sm shrink-0">Search</button>
+            </form>
+          </div>
+          <div className="card mt-4 overflow-x-auto">
+            <table className="admin-table">
+              <thead><tr><th>User</th><th>Contact</th><th>Role</th><th>Company</th><th>Status</th></tr></thead>
+              <tbody>
+                {(usersData?.items ?? []).map((account) => <tr key={account.id}>
+                  <td><span className="flex items-center gap-2.5"><span className="avatar h-8 w-8 text-xs" aria-hidden="true">{account.name.trim().charAt(0).toUpperCase()}</span><span className="font-bold text-[#243a30]">{account.name}</span></span></td>
+                  <td><span className="block">{account.email || "—"}</span>{account.phone && <span className="block text-xs text-[#7a8b82]">{account.phone}</span>}</td>
+                  <td><span className="badge badge-slate">{pretty(account.role)}</span></td>
+                  <td>{account.company || "—"}</td>
+                  <td><span className={account.is_verified ? "badge badge-green" : "badge badge-amber"}>{account.is_verified ? "Verified" : "Unverified"}</span></td>
+                </tr>)}
+              </tbody>
+            </table>
+            {usersData && !usersData.items.length && <p className="p-5 text-center text-sm text-[#64766c]">No user matches this search.</p>}
+            {!usersData && <p className="p-5 text-center text-sm text-[#64766c]">Loading users...</p>}
+          </div>
+          {usersData && usersData.total > usersData.items.length && <p className="mt-2 text-xs text-[#7a8b82]">Showing {usersData.items.length} of {usersData.total} matching users. Refine the search to narrow the list.</p>}
+        </section>
+
+        <section className="mt-10">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold">Recent security activity</h2>
+              <p className="mt-1 text-sm text-[#64766c]">Audit trail for sign-ins, bookings, rides, and admin decisions.</p>
+            </div>
+            <button type="button" onClick={() => setAuditExpanded((value) => !value)} className="btn btn-outline btn-sm">{auditExpanded ? "Show recent only" : "Show more"}</button>
+          </div>
+          <div className="card mt-4 overflow-x-auto">
+            <table className="admin-table">
+              <thead><tr><th>When</th><th>Action</th><th>Target</th><th>IP address</th></tr></thead>
+              <tbody>
+                {auditItems.map((item) => <tr key={item.id}>
+                  <td className="whitespace-nowrap">{timeAgo(item.created_at)}</td>
+                  <td><code className="rounded bg-[#f1f5f2] px-1.5 py-0.5 text-xs font-semibold text-[#31443a]">{item.action}</code></td>
+                  <td>{item.target_type ? `${item.target_type} ${item.target_id ?? ""}`.trim() : "—"}</td>
+                  <td className="whitespace-nowrap text-xs text-[#7a8b82]">{item.ip_address || "—"}</td>
+                </tr>)}
+              </tbody>
+            </table>
+            {!auditItems.length && <p className="p-5 text-center text-sm text-[#64766c]">No activity recorded yet.</p>}
           </div>
         </section>
       </>}
+
+      {confirm && <ConfirmDialog
+        title={confirm.approved ? `Approve ${confirm.kind === "license" ? "driving licence" : "workplace verification"} for ${confirm.name}?` : `Reject ${confirm.kind === "license" ? "driving licence" : "workplace verification"} for ${confirm.name}?`}
+        message={confirm.approved ? (confirm.kind === "license" ? "The driver is notified and can publish rides." : "The commuter is notified and can book or offer rides.") : "The user is notified and can submit corrected details or documents."}
+        confirmLabel={confirm.approved ? "Approve" : "Reject"}
+        tone={confirm.approved ? "primary" : "danger"}
+        busy={busy === `${confirm.kind === "license" ? "license" : "verification"}-${confirm.id}`}
+        onCancel={() => { if (!busy) setConfirm(null); }}
+        onConfirm={() => { if (confirm.kind === "license") void decideLicense(confirm.id, confirm.approved); else void decide(confirm.id, confirm.approved); }}
+      />}
     </main>
   );
 }

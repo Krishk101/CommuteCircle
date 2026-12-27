@@ -1,0 +1,13 @@
+Alembic migrations for CommuteCircle.
+
+The baseline revision (`0001_baseline_schema.py`) matches the SQLAlchemy models.
+The application still applies additive, idempotent updates at startup so existing
+development databases keep working. For an existing database, mark it as current
+once instead of re-running the baseline:
+
+    alembic stamp head
+
+Create a new migration after a model change:
+
+    alembic revision --autogenerate -m "describe change"
+    alembic upgrade head

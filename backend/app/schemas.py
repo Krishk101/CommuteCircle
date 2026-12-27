@@ -244,6 +244,86 @@ class ChatMessageRequest(BaseModel):
         return value
 
 
+class ReviewRequest(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=500)
+
+    @field_validator("comment", mode="before")
+    @classmethod
+    def strip_comment(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+
+class SavedSearchRequest(BaseModel):
+    origin: str | None = Field(default=None, max_length=255)
+    destination: str | None = Field(default=None, max_length=255)
+    departure_time: str | None = Field(default=None, max_length=5)
+    max_price: int | None = Field(default=None, ge=0, le=5000)
+    min_seats: int | None = Field(default=None, ge=1, le=8)
+
+    @field_validator("origin", "destination", mode="before")
+    @classmethod
+    def strip_place(cls, value: object) -> object:
+        if isinstance(value, str):
+            return " ".join(value.split()) or None
+        return value
+
+    @field_validator("departure_time", mode="before")
+    @classmethod
+    def check_time(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Enter a time as HH:MM")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", cleaned):
+            raise ValueError("Enter a time as HH:MM")
+        return cleaned
+
+    @model_validator(mode="after")
+    def require_route_or_filter(self):
+        if not self.origin and not self.destination:
+            raise ValueError("Add a pickup place or a destination to save this search")
+        return self
+
+
+class FavouriteRouteRequest(BaseModel):
+    origin: str = Field(min_length=2, max_length=255)
+    destination: str = Field(min_length=2, max_length=255)
+
+    @field_validator("origin", "destination", mode="before")
+    @classmethod
+    def strip_place(cls, value: object) -> object:
+        if isinstance(value, str):
+            return " ".join(value.split())
+        return value
+
+    @model_validator(mode="after")
+    def check_different_places(self):
+        if self.origin.casefold() == self.destination.casefold():
+            raise ValueError("Choose different pickup and destination places")
+        return self
+
+
+class SosRequest(BaseModel):
+    booking_id: int | None = Field(default=None, gt=0)
+    ride_id: int | None = Field(default=None, gt=0)
+    message: str | None = Field(default=None, max_length=300)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def strip_message(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+
 class RideRequest(BaseModel):
     origin: str = Field(min_length=2, max_length=255)
     destination: str = Field(min_length=2, max_length=255)
