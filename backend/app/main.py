@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import smtplib
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -24,7 +25,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from dotenv import load_dotenv
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
@@ -33,11 +34,13 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 from .catalog import COMPANIES, VEHICLE_BRANDS, company_domains, email_matches_company, is_listed_company
 from .database import engine, initialize_database, get_db, SessionLocal
 from .models import (
-    AuditLog, Booking, ChatMessage, CommuterProfile, LoginAttempt, Notification, OtpChallenge,
-    RecurrenceRule, Ride, User, UserSession, Verification, Vehicle, Workplace, utc_now,
+    AuditLog, Booking, ChatMessage, CommuterProfile, EmergencyEvent, FavouriteRoute, LoginAttempt,
+    Notification, OtpChallenge, RecurrenceRule, Ride, RideReview, SavedSearch, User, UserSession,
+    Verification, Vehicle, Workplace, utc_now,
 )
 from .schemas import (
-    ChatMessageRequest, LoginRequest, ProfileRequest, RegisterRequest, RideRequest, SignupOtpRequest,
+    ChatMessageRequest, FavouriteRouteRequest, LoginRequest, ProfileRequest, RegisterRequest,
+    ReviewRequest, RideRequest, SavedSearchRequest, SignupOtpRequest, SosRequest,
     OtpResendRequest, OtpVerifyRequest, VerificationRequest, VehicleRequest,
     WorkplaceEmailRequest, WorkplaceEmailVerifyRequest,
 )
@@ -55,6 +58,20 @@ OTP_RESEND_COOLDOWN = 60
 LOGIN_MAX_ATTEMPTS = max(1, int(os.getenv("LOGIN_MAX_ATTEMPTS", "5")))
 LOGIN_IP_MAX_ATTEMPTS = max(LOGIN_MAX_ATTEMPTS, 20)
 LOGIN_LOCKOUT_SECONDS = max(60, int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900")))
+CANCEL_FREE_WINDOW_MINUTES = max(0, int(os.getenv("CANCEL_FREE_WINDOW_MINUTES", "60")))
+SAFETY_HELPLINES = [
+    {"name": "Emergency (all services)", "number": "112"},
+    {"name": "Police", "number": "100"},
+    {"name": "Ambulance", "number": "108"},
+    {"name": "Women helpline", "number": "1091"},
+]
+SAFETY_GUIDANCE = [
+    "If you are in immediate danger, call 112 now.",
+    "Share your live location with a trusted person.",
+    "Move to a public, well-lit place if you can do so safely.",
+    "Tell the driver or passenger that you have shared your trip details.",
+    "Keep trip details in the in-app chat so there is a written record.",
+]
 logger = logging.getLogger("commutecircle")
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -190,6 +207,44 @@ async def log_requests(request: Request, call_next):
             "duration_ms": round((time.perf_counter() - started) * 1000, 2),
             "client": request.client.host if request.client else None,
         }, separators=(",", ":")))
+
+
+_rate_windows: dict[str, list[float]] = {}
+_rate_lock = threading.Lock()
+
+
+def rate_limit_for(path: str) -> int:
+    if path.startswith("/api/auth/"):
+        return max(1, int(os.getenv("AUTH_RATE_LIMIT_PER_MINUTE", "60")))
+    return max(1, int(os.getenv("API_RATE_LIMIT_PER_MINUTE", "300")))
+
+
+@app.middleware("http")
+async def limit_api_rate(request: Request, call_next):
+    """Sliding-window rate limit per client IP. Limits are read from the env at request time."""
+    path = request.url.path
+    if not path.startswith("/api/") or path == "/api/health":
+        return await call_next(request)
+    bucket = "auth" if path.startswith("/api/auth/") else "api"
+    limit = rate_limit_for(path)
+    key = f"{(request.client.host if request.client else 'unknown')}|{bucket}"
+    now = time.monotonic()
+    with _rate_lock:
+        window = [stamp for stamp in _rate_windows.get(key, []) if now - stamp < 60]
+        if len(window) >= limit:
+            retry_after = max(1, int(60 - (now - window[0])))
+            _rate_windows[key] = window
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please wait a moment and try again."},
+                headers={"Retry-After": str(retry_after)},
+            )
+        window.append(now)
+        _rate_windows[key] = window
+        if len(_rate_windows) > 5000:
+            for stale in [name for name, stamps in _rate_windows.items() if not stamps or now - stamps[-1] > 120]:
+                _rate_windows.pop(stale, None)
+    return await call_next(request)
 
 
 @app.exception_handler(SQLAlchemyError)
@@ -609,7 +664,35 @@ def checked_challenge(challenge_id: int, code: str, purpose: str, db: Session) -
     return challenge
 
 
-def ride_payload(ride: Ride, db: Session, user: User | None = None, vehicle_type: str | None = None) -> dict:
+def driver_ratings(db: Session, driver_ids: set[int]) -> dict[int, tuple[float, int]]:
+    if not driver_ids:
+        return {}
+    rows = db.execute(
+        select(RideReview.reviewee_id, func.avg(RideReview.rating), func.count(RideReview.id))
+        .where(RideReview.reviewee_id.in_(driver_ids))
+        .group_by(RideReview.reviewee_id)
+    ).all()
+    return {driver_id: (round(float(average), 2), int(total)) for driver_id, average, total in rows}
+
+
+def reviewer_display_name(user: User | None) -> str:
+    if not user:
+        return "CommuteCircle member"
+    parts = [part for part in user.name.split() if part]
+    if not parts:
+        return "CommuteCircle member"
+    if len(parts) > 1:
+        return f"{parts[0]} {parts[-1][0].upper()}."
+    return parts[0]
+
+
+def ride_payload(
+    ride: Ride,
+    db: Session,
+    user: User | None = None,
+    vehicle_type: str | None = None,
+    ratings: dict[int, tuple[float, int]] | None = None,
+) -> dict:
     if vehicle_type is None:
         vehicle = db.scalar(select(Vehicle).where(Vehicle.owner_id == ride.driver_id))
         vehicle_type = vehicle.vehicle_type if vehicle else None
@@ -618,10 +701,13 @@ def ride_payload(ride: Ride, db: Session, user: User | None = None, vehicle_type
         ride.driver_id == user.id
         or any(b.passenger_id == user.id and b.status == "accepted" for b in ride.bookings)
     )
+    rating = (ratings or {}).get(ride.driver_id)
     return {
         "id": ride.id,
         "driver_id": ride.driver_id,
         "driver_name": ride.driver.name,
+        "driver_rating": rating[0] if rating else None,
+        "driver_review_count": rating[1] if rating else 0,
         "origin": ride.origin,
         "destination": ride.destination,
         "departure_time": ride.departure_time.replace(tzinfo=INDIA_TZ).isoformat(),
@@ -665,6 +751,25 @@ def health(db: Session = Depends(get_db)):
         logger.exception("Health check database failure")
         return JSONResponse(status_code=503, content={"status": "degraded", "database": "unavailable"})
     return {"status": "ok", "database": "ok"}
+
+
+@app.get("/api/cancellation-policy")
+def cancellation_policy():
+    return {
+        "free_cancellation_minutes": CANCEL_FREE_WINDOW_MINUTES,
+        "summary": (
+            "You can cancel a booking or ride before departure. "
+            f"Cancel at least {CANCEL_FREE_WINDOW_MINUTES} minutes before departure to avoid a late cancellation."
+        ),
+        "rules": [
+            "A pending request can be cancelled at any time.",
+            "An accepted booking can be cancelled by the passenger or the driver.",
+            f"A cancellation within {CANCEL_FREE_WINDOW_MINUTES} minutes of departure is recorded as late.",
+            "If a driver cancels a ride, all active bookings for that ride are cancelled and commuters are notified.",
+            "Repeated late cancellations may be reviewed by an administrator.",
+            "Free rides have no charge. Paid rides are settled directly between the driver and passenger.",
+        ],
+    }
 
 
 @app.post("/api/auth/register")
@@ -874,9 +979,16 @@ def get_profile(user: User = Depends(current_user), db: Session = Depends(get_db
         select(Verification).where(Verification.user_id == user.id).order_by(Verification.id.desc())
     )
     workplace = db.get(Workplace, profile.workplace_id) if profile and profile.workplace_id else None
+    rating_summary = db.execute(
+        select(func.avg(RideReview.rating), func.count(RideReview.id)).where(RideReview.reviewee_id == user.id)
+    ).one()
     return {
         "user": user_payload(user),
         "verification_status": verification.status if verification else "not_submitted",
+        "rating": {
+            "average": round(float(rating_summary[0]), 2) if rating_summary[0] is not None else None,
+            "count": int(rating_summary[1] or 0),
+        },
         "profile": {
             "workplace_id": profile.workplace_id if profile else None,
             "workplace_name": (workplace.name if workplace else None) or (profile.custom_workplace if profile else None),
@@ -1625,17 +1737,33 @@ def session(user: User | None = Depends(bearer_optional)):
     return {"user": user_payload(user) if user else None}
 
 
+def parse_clock(value: str) -> tuple[int, int]:
+    match = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", value.strip())
+    if not match:
+        raise HTTPException(status_code=400, detail="Invalid time. Use HH:MM")
+    return int(match.group(1)), int(match.group(2))
+
+
 @app.get("/api/rides")
 def search_rides(
     origin: str = "",
     destination: str = "",
     departure_time: str = "",
+    date: str = "",
+    time_from: str = "",
+    time_to: str = "",
+    max_price: int | None = Query(None, ge=0, le=5000),
+    min_seats: int | None = Query(None, ge=1, le=8),
+    vehicle_type: str = "",
+    price_type: str = "",
+    sort: str = "time",
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     user: User | None = Depends(bearer_optional),
     db: Session = Depends(get_db),
 ):
     now_ist = datetime.now(INDIA_TZ).replace(tzinfo=None)
+    price_expr = case((Ride.price_type == "paid", func.coalesce(Ride.price_per_seat, 0)), else_=0)
     query = select(Ride).options(
         selectinload(Ride.driver),
         selectinload(Ride.bookings),
@@ -1655,12 +1783,47 @@ def search_rides(
             Ride.departure_time >= target - timedelta(minutes=30),
             Ride.departure_time <= target + timedelta(minutes=30),
         )
-    rides = db.scalars(query.order_by(Ride.departure_time).offset(offset).limit(limit)).all()
+    if date.strip():
+        try:
+            target_date = datetime.strptime(date.strip(), "%Y-%m-%d").date()
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Invalid date. Use YYYY-MM-DD") from error
+        lower = datetime(target_date.year, target_date.month, target_date.day)
+        if time_from.strip():
+            hour, minute = parse_clock(time_from)
+            lower = lower + timedelta(hours=hour, minutes=minute)
+            query = query.where(Ride.departure_time >= lower)
+        upper = lower + timedelta(days=1)
+        if time_from.strip():
+            hour, minute = parse_clock(time_to) if time_to.strip() else (23, 59)
+            upper = datetime(target_date.year, target_date.month, target_date.day) + timedelta(hours=hour, minutes=minute, seconds=59)
+        elif time_to.strip():
+            hour, minute = parse_clock(time_to)
+            upper = datetime(target_date.year, target_date.month, target_date.day) + timedelta(hours=hour, minutes=minute, seconds=59)
+        query = query.where(Ride.departure_time <= upper)
+    if max_price is not None:
+        query = query.where(price_expr <= max_price)
+    if min_seats is not None:
+        query = query.where(Ride.available_seats >= min_seats)
+    if vehicle_type in {"two_wheeler", "four_wheeler"}:
+        query = query.where(Ride.driver_id.in_(select(Vehicle.owner_id).where(Vehicle.vehicle_type == vehicle_type)))
+    if price_type == "free":
+        query = query.where(or_(Ride.price_type == "free", Ride.price_type.is_(None)))
+    elif price_type == "paid":
+        query = query.where(Ride.price_type == "paid")
+    if sort == "price":
+        order = (price_expr.asc(), Ride.departure_time.asc())
+    elif sort == "seats":
+        order = (Ride.available_seats.desc(), Ride.departure_time.asc())
+    else:
+        order = (Ride.departure_time.asc(),)
+    rides = db.scalars(query.order_by(*order).offset(offset).limit(limit)).all()
     vehicle_types = {
         vehicle.owner_id: vehicle.vehicle_type
         for vehicle in db.scalars(select(Vehicle).where(Vehicle.owner_id.in_({ride.driver_id for ride in rides})))
     } if rides else {}
-    return [ride_payload(ride, db, user, vehicle_types.get(ride.driver_id)) for ride in rides]
+    ratings = driver_ratings(db, {ride.driver_id for ride in rides})
+    return [ride_payload(ride, db, user, vehicle_types.get(ride.driver_id), ratings) for ride in rides]
 
 
 @app.get("/api/rides/{ride_id}")
@@ -1669,7 +1832,8 @@ def ride_detail(ride_id: int, user: User | None = Depends(bearer_optional), db: 
     if not ride:
         raise HTTPException(status_code=404, detail="Ride not found")
     vehicle = db.scalar(select(Vehicle).where(Vehicle.owner_id == ride.driver_id))
-    return ride_payload(ride, db, user, vehicle.vehicle_type if vehicle else None)
+    ratings = driver_ratings(db, {ride.driver_id})
+    return ride_payload(ride, db, user, vehicle.vehicle_type if vehicle else None, ratings)
 
 
 @app.post("/api/rides/{ride_id}/book")
@@ -1803,7 +1967,7 @@ def cancel_booking(booking_id: int, request: Request, user: User = Depends(curre
     cancelled = db.execute(
         update(Booking)
         .where(Booking.id == booking.id, Booking.status == previous_status)
-        .values(status="cancelled")
+        .values(status="cancelled", cancelled_at=utc_now(), cancelled_by_id=user.id)
     )
     if cancelled.rowcount != 1:
         db.rollback()
@@ -1814,14 +1978,21 @@ def cancel_booking(booking_id: int, request: Request, user: User = Depends(curre
             .where(Ride.id == ride.id, Ride.available_seats < Ride.total_seats)
             .values(available_seats=Ride.available_seats + 1)
         )
+    now_ist = datetime.now(INDIA_TZ).replace(tzinfo=None)
+    minutes_to_departure = (ride.departure_time - now_ist).total_seconds() / 60
+    late_cancellation = 0 <= minutes_to_departure < CANCEL_FREE_WINDOW_MINUTES
     other_id = ride.driver_id if user.id == booking.passenger_id else booking.passenger_id
+    late_note = " This was a late cancellation." if late_cancellation else ""
     notify(
         db, other_id, "cancelled", "Booking cancelled",
-        f"{user.name} cancelled the booking for {ride.origin} → {ride.destination}.", booking.id,
+        f"{user.name} cancelled the booking for {ride.origin} → {ride.destination}.{late_note}", booking.id,
     )
-    audit(db, "booking.cancel", actor_id=user.id, target_type="booking", target_id=booking.id, request=request)
+    audit(
+        db, "booking.cancel", actor_id=user.id, target_type="booking", target_id=booking.id,
+        detail={"late_cancellation": late_cancellation}, request=request,
+    )
     db.commit()
-    return {"id": booking.id, "status": "cancelled"}
+    return {"id": booking.id, "status": "cancelled", "late_cancellation": late_cancellation}
 
 
 @app.post("/api/rides/{ride_id}/cancel")
@@ -2035,6 +2206,14 @@ def dashboard(
         db.scalar(select(func.count()).select_from(Booking).where(Booking.ride_id.in_(offered_ids))) or 0
         if offered_ids else 0
     )
+    rated_driver_ids = {
+        item.ride.driver_id for item in passenger_bookings
+        if item.ride is not None and item.ride.driver is not None
+    }
+    ratings = driver_ratings(db, rated_driver_ids)
+    reviewed_ids = set(db.scalars(
+        select(RideReview.booking_id).where(RideReview.reviewer_id == user.id)
+    ).all())
     return {
         "totals": {
             "offered_rides": offered_total,
@@ -2046,13 +2225,383 @@ def dashboard(
             "id": item.id,
             "status": item.status,
             "driver_phone": item.ride.driver.phone if item.status == "accepted" and item.ride.driver else None,
-            "ride": ride_payload(item.ride, db, user),
+            "ride": ride_payload(item.ride, db, user, None, ratings),
+            "reviewed": item.id in reviewed_ids,
         } for item in passenger_bookings if item.ride is not None],
         "incoming_bookings": [{
             "id": item.id,
             "status": item.status,
+            "passenger_id": item.passenger_id,
             "passenger_name": item.passenger.name,
             "passenger_phone": item.passenger.phone if item.status == "accepted" else None,
             "ride": ride_payload(item.ride, db, user),
+            "reviewed": item.id in reviewed_ids,
         } for item in incoming if item.ride is not None],
+        "reviewed_booking_ids": sorted(reviewed_ids),
+        "cancellation_policy": {
+            "free_cancellation_minutes": CANCEL_FREE_WINDOW_MINUTES,
+        },
+    }
+
+
+@app.get("/api/users/{user_id}/reviews")
+def user_reviews(
+    user_id: int,
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if not target or target.status != "active":
+        raise HTTPException(status_code=404, detail="User not found")
+    summary = db.execute(
+        select(func.avg(RideReview.rating), func.count(RideReview.id)).where(RideReview.reviewee_id == user_id)
+    ).one()
+    rows = db.scalars(
+        select(RideReview).where(RideReview.reviewee_id == user_id)
+        .order_by(RideReview.id.desc()).limit(limit).offset(offset)
+    ).all()
+    reviewers = {
+        account.id: account
+        for account in db.scalars(select(User).where(User.id.in_({row.reviewer_id for row in rows})))
+    } if rows else {}
+    return {
+        "user_id": user_id,
+        "average_rating": round(float(summary[0]), 2) if summary[0] is not None else None,
+        "review_count": int(summary[1] or 0),
+        "items": [{
+            "id": row.id,
+            "rating": row.rating,
+            "comment": row.comment,
+            "reviewer_name": reviewer_display_name(reviewers.get(row.reviewer_id)),
+            "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+        } for row in rows],
+    }
+
+
+@app.post("/api/bookings/{booking_id}/review")
+def review_booking(
+    booking_id: int,
+    data: ReviewRequest,
+    request: Request,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    booking = db.get(Booking, booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    ride = db.get(Ride, booking.ride_id)
+    if not ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if user.id not in (booking.passenger_id, ride.driver_id):
+        raise HTTPException(status_code=403, detail="Only the driver and passenger can review this ride")
+    if booking.status != "accepted":
+        raise HTTPException(status_code=409, detail="You can review a ride only after the booking is accepted")
+    if ride.status == "cancelled":
+        raise HTTPException(status_code=409, detail="This ride was cancelled")
+    if ride.departure_time > datetime.now(INDIA_TZ).replace(tzinfo=None):
+        raise HTTPException(status_code=409, detail="You can review the ride after it has departed")
+    existing = db.scalar(select(RideReview).where(
+        RideReview.booking_id == booking.id, RideReview.reviewer_id == user.id
+    ))
+    if existing:
+        raise HTTPException(status_code=409, detail="You have already reviewed this ride")
+    reviewee_id = ride.driver_id if user.id == booking.passenger_id else booking.passenger_id
+    review = RideReview(
+        booking_id=booking.id, ride_id=ride.id, reviewer_id=user.id,
+        reviewee_id=reviewee_id, rating=data.rating, comment=data.comment,
+    )
+    db.add(review)
+    comment_note = f" “{data.comment[:120]}”" if data.comment else ""
+    notify(
+        db, reviewee_id, "review", f"{user.name} reviewed your ride",
+        f"{data.rating}/5 stars for {ride.origin} → {ride.destination}.{comment_note}", booking.id,
+    )
+    audit(
+        db, "review.create", actor_id=user.id, target_type="booking", target_id=booking.id,
+        detail={"rating": data.rating}, request=request,
+    )
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="You have already reviewed this ride") from error
+    db.refresh(review)
+    return {
+        "id": review.id,
+        "booking_id": review.booking_id,
+        "rating": review.rating,
+        "comment": review.comment,
+        "created_at": review.created_at.replace(tzinfo=timezone.utc).isoformat(),
+    }
+
+
+def saved_search_payload(row: SavedSearch) -> dict:
+    return {
+        "id": row.id,
+        "origin": row.origin,
+        "destination": row.destination,
+        "departure_time": row.departure_time,
+        "max_price": row.max_price,
+        "min_seats": row.min_seats,
+        "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/saved-searches")
+def list_saved_searches(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(SavedSearch).where(SavedSearch.user_id == user.id)
+        .order_by(SavedSearch.created_at.desc(), SavedSearch.id.desc())
+    ).all()
+    return [saved_search_payload(row) for row in rows]
+
+
+@app.post("/api/saved-searches", status_code=201)
+def create_saved_search(data: SavedSearchRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    count = db.scalar(select(func.count()).select_from(SavedSearch).where(SavedSearch.user_id == user.id)) or 0
+    if count >= 10:
+        raise HTTPException(status_code=409, detail="You can save up to 10 searches. Delete one first.")
+    duplicate = db.scalar(select(SavedSearch).where(
+        SavedSearch.user_id == user.id,
+        SavedSearch.origin == data.origin,
+        SavedSearch.destination == data.destination,
+        SavedSearch.departure_time == data.departure_time,
+        SavedSearch.max_price == data.max_price,
+        SavedSearch.min_seats == data.min_seats,
+    ))
+    if duplicate:
+        raise HTTPException(status_code=409, detail="You already saved this search")
+    row = SavedSearch(
+        user_id=user.id, origin=data.origin, destination=data.destination,
+        departure_time=data.departure_time, max_price=data.max_price, min_seats=data.min_seats,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return saved_search_payload(row)
+
+
+@app.delete("/api/saved-searches/{search_id}")
+def delete_saved_search(search_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    row = db.get(SavedSearch, search_id)
+    if not row or row.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Saved search not found")
+    db.delete(row)
+    db.commit()
+    return {"status": "deleted"}
+
+
+def favourite_route_payload(row: FavouriteRoute) -> dict:
+    return {
+        "id": row.id,
+        "origin": row.origin,
+        "destination": row.destination,
+        "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/favourite-routes")
+def list_favourite_routes(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(FavouriteRoute).where(FavouriteRoute.user_id == user.id)
+        .order_by(FavouriteRoute.created_at.desc(), FavouriteRoute.id.desc())
+    ).all()
+    return [favourite_route_payload(row) for row in rows]
+
+
+@app.post("/api/favourite-routes", status_code=201)
+def create_favourite_route(data: FavouriteRouteRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    count = db.scalar(select(func.count()).select_from(FavouriteRoute).where(FavouriteRoute.user_id == user.id)) or 0
+    if count >= 20:
+        raise HTTPException(status_code=409, detail="You can save up to 20 favourite routes. Delete one first.")
+    duplicate = db.scalar(select(FavouriteRoute).where(
+        FavouriteRoute.user_id == user.id,
+        func.lower(FavouriteRoute.origin) == data.origin.lower(),
+        func.lower(FavouriteRoute.destination) == data.destination.lower(),
+    ))
+    if duplicate:
+        raise HTTPException(status_code=409, detail="This route is already in your favourites")
+    row = FavouriteRoute(user_id=user.id, origin=data.origin, destination=data.destination)
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This route is already in your favourites") from error
+    db.refresh(row)
+    return favourite_route_payload(row)
+
+
+@app.delete("/api/favourite-routes/{route_id}")
+def delete_favourite_route(route_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    row = db.get(FavouriteRoute, route_id)
+    if not row or row.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Favourite route not found")
+    db.delete(row)
+    db.commit()
+    return {"status": "deleted"}
+
+
+@app.post("/api/sos")
+def raise_sos(
+    data: SosRequest,
+    request: Request,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    ride_id = data.ride_id
+    other_id: int | None = None
+    if data.booking_id is not None:
+        booking = db.get(Booking, data.booking_id)
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking not found")
+        booking_ride = db.get(Ride, booking.ride_id)
+        if not booking_ride:
+            raise HTTPException(status_code=404, detail="Ride not found")
+        if user.id not in (booking.passenger_id, booking_ride.driver_id):
+            raise HTTPException(status_code=403, detail="You can raise an alert only for your own ride")
+        ride_id = booking_ride.id
+        other_id = booking_ride.driver_id if user.id == booking.passenger_id else booking.passenger_id
+    elif ride_id is not None:
+        ride = db.get(Ride, ride_id)
+        if not ride:
+            raise HTTPException(status_code=404, detail="Ride not found")
+        if ride.driver_id != user.id:
+            raise HTTPException(status_code=403, detail="You can raise an alert only for your own ride")
+    event = EmergencyEvent(
+        user_id=user.id, ride_id=ride_id, booking_id=data.booking_id, message=data.message,
+        latitude=data.latitude, longitude=data.longitude,
+    )
+    db.add(event)
+    db.flush()
+    if other_id:
+        notify(
+            db, other_id, "safety", f"Safety alert from {user.name}",
+            f"{user.name} raised a safety alert for your ride. Contact them now. If there is danger, call 112.",
+            data.booking_id,
+        )
+    audit(
+        db, "sos.alert", actor_id=user.id, target_type="emergency_event", target_id=event.id,
+        detail={
+            "booking_id": data.booking_id,
+            "ride_id": ride_id,
+            "has_location": data.latitude is not None and data.longitude is not None,
+        },
+        request=request,
+    )
+    db.commit()
+    db.refresh(event)
+    return {
+        "id": event.id,
+        "status": "recorded",
+        "created_at": event.created_at.replace(tzinfo=timezone.utc).isoformat(),
+        "helplines": SAFETY_HELPLINES,
+        "guidance": SAFETY_GUIDANCE,
+    }
+
+
+@app.get("/api/admin/analytics")
+def admin_analytics(
+    days: int = Query(14, ge=7, le=30),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    require_admin(user)
+    now_ist = datetime.now(INDIA_TZ).replace(tzinfo=None)
+    start_day = (now_ist - timedelta(days=days - 1)).date()
+    window_start = datetime(start_day.year, start_day.month, start_day.day)
+    week_ago = now_ist - timedelta(days=7)
+
+    def count(model, *conditions) -> int:
+        return db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
+
+    daily: dict[str, dict[str, int]] = {
+        (start_day + timedelta(days=index)).isoformat(): {"new_users": 0, "rides": 0, "bookings": 0}
+        for index in range(days)
+    }
+    for timestamp in db.scalars(
+        select(User.created_at).where(User.created_at.is_not(None), User.created_at >= window_start)
+    ):
+        bucket = daily.get((timestamp + timedelta(hours=5, minutes=30)).date().isoformat())
+        if bucket is not None:
+            bucket["new_users"] += 1
+    for timestamp in db.scalars(
+        select(Ride.created_at).where(Ride.created_at.is_not(None), Ride.created_at >= window_start)
+    ):
+        bucket = daily.get((timestamp + timedelta(hours=5, minutes=30)).date().isoformat())
+        if bucket is not None:
+            bucket["rides"] += 1
+    for timestamp in db.scalars(
+        select(Booking.created_at).where(Booking.created_at >= window_start)
+    ):
+        bucket = daily.get((timestamp + timedelta(hours=5, minutes=30)).date().isoformat())
+        if bucket is not None:
+            bucket["bookings"] += 1
+
+    booking_status = {
+        status_name: total
+        for status_name, total in db.execute(
+            select(Booking.status, func.count(Booking.id)).group_by(Booking.status)
+        ).all()
+    }
+    booking_counts: dict[tuple[str, str], int] = {}
+    for origin, destination, total in db.execute(
+        select(Ride.origin, Ride.destination, func.count(Booking.id))
+        .join(Booking, Booking.ride_id == Ride.id)
+        .group_by(Ride.origin, Ride.destination)
+    ).all():
+        booking_counts[(origin, destination)] = int(total)
+    top_routes = [{
+        "origin": origin,
+        "destination": destination,
+        "rides": int(total),
+        "bookings": booking_counts.get((origin, destination), 0),
+    } for origin, destination, total in db.execute(
+        select(Ride.origin, Ride.destination, func.count(Ride.id))
+        .group_by(Ride.origin, Ride.destination)
+        .order_by(func.count(Ride.id).desc())
+        .limit(5)
+    ).all()]
+
+    rating_summary = db.execute(
+        select(func.avg(RideReview.rating), func.count(RideReview.id))
+    ).one()
+    recent_sos_rows = db.scalars(select(EmergencyEvent).order_by(EmergencyEvent.id.desc()).limit(10)).all()
+    sos_users = {
+        account.id: account
+        for account in db.scalars(select(User).where(User.id.in_({row.user_id for row in recent_sos_rows})))
+    } if recent_sos_rows else {}
+
+    return {
+        "days": days,
+        "totals": {
+            "users": count(User),
+            "new_users_7d": count(User, User.created_at.is_not(None), User.created_at >= week_ago),
+            "verified_users": count(User, User.is_verified.is_(True)),
+            "drivers": count(User, User.role == "driver"),
+            "rides": count(Ride),
+            "scheduled_rides": count(Ride, Ride.status == "scheduled"),
+            "completed_rides": count(Ride, Ride.status == "scheduled", Ride.departure_time < now_ist),
+            "cancelled_rides": count(Ride, Ride.status == "cancelled"),
+            "bookings": count(Booking),
+            "accepted_bookings": count(Booking, Booking.status == "accepted"),
+            "cancelled_bookings": count(Booking, Booking.status == "cancelled"),
+            "pending_bookings": count(Booking, Booking.status == "requested"),
+            "reviews": int(rating_summary[1] or 0),
+            "average_rating": round(float(rating_summary[0]), 2) if rating_summary[0] is not None else None,
+            "sos_events": count(EmergencyEvent),
+            "sos_events_7d": count(EmergencyEvent, EmergencyEvent.created_at >= week_ago),
+        },
+        "daily": [{"date": key, **values} for key, values in daily.items()],
+        "booking_status": booking_status,
+        "top_routes": top_routes,
+        "recent_sos": [{
+            "id": row.id,
+            "user_id": row.user_id,
+            "user_name": (sos_users.get(row.user_id).name if sos_users.get(row.user_id) else "Unknown user"),
+            "ride_id": row.ride_id,
+            "booking_id": row.booking_id,
+            "created_at": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+        } for row in recent_sos_rows],
     }

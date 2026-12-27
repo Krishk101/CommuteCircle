@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
@@ -20,6 +20,7 @@ class User(Base):
     status: Mapped[str] = mapped_column(String(30), default="active")
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     role: Mapped[str] = mapped_column(String(30), default="commuter")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utc_now, nullable=True)
     profile_photo_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     profile_photo_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -146,6 +147,7 @@ class Ride(Base):
     pickup_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
     price_type: Mapped[str] = mapped_column(String(10), default="free")
     price_per_seat: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utc_now, nullable=True)
     driver: Mapped["User"] = relationship(back_populates="rides")
     bookings: Mapped[list["Booking"]] = relationship(back_populates="ride")
     __table_args__ = (
@@ -171,6 +173,8 @@ class Booking(Base):
     ride_id: Mapped[int] = mapped_column(ForeignKey("rides.id"), index=True)
     passenger_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     status: Mapped[str] = mapped_column(String(30), default="requested", index=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cancelled_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     ride: Mapped["Ride"] = relationship(back_populates="bookings")
     passenger: Mapped["User"] = relationship(back_populates="bookings")
@@ -203,3 +207,61 @@ class Notification(Base):
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     __table_args__ = (Index("ix_notifications_user_read_message", "user_id", "is_read", "id"),)
+
+
+class RideReview(Base):
+    """One review per participant for a completed ride booking."""
+    __tablename__ = "ride_reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.id"), index=True)
+    ride_id: Mapped[int] = mapped_column(ForeignKey("rides.id"), index=True)
+    reviewer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    reviewee_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    rating: Mapped[int] = mapped_column(Integer)
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    __table_args__ = (
+        CheckConstraint("rating >= 1 AND rating <= 5", name="ck_ride_reviews_rating_range"),
+        UniqueConstraint("booking_id", "reviewer_id", name="uq_ride_review_booking_reviewer"),
+        Index("ix_ride_reviews_reviewee_created", "reviewee_id", "created_at"),
+    )
+
+
+class SavedSearch(Base):
+    __tablename__ = "saved_searches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    origin: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    destination: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    departure_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    max_price: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    min_seats: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    __table_args__ = (Index("ix_saved_searches_user_created", "user_id", "created_at"),)
+
+
+class FavouriteRoute(Base):
+    __tablename__ = "favourite_routes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    origin: Mapped[str] = mapped_column(String(255))
+    destination: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    __table_args__ = (
+        UniqueConstraint("user_id", "origin", "destination", name="uq_favourite_route_user_pair"),
+        Index("ix_favourite_routes_user_created", "user_id", "created_at"),
+    )
+
+
+class EmergencyEvent(Base):
+    """Safety alert raised from a ride or booking. Reviewed by administrators."""
+    __tablename__ = "emergency_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    ride_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    booking_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    __table_args__ = (Index("ix_emergency_events_created", "created_at"),)

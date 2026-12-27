@@ -21,11 +21,22 @@ def _make_user_email_nullable():
     if email_column["nullable"]:
         return
     if engine.dialect.name == "sqlite":
+        existing_columns = {column["name"] for column in inspect(engine).get_columns("users")}
+        optional_columns = [
+            ("profile_photo_path", "VARCHAR(500)"),
+            ("profile_photo_updated_at", "TIMESTAMP"),
+            ("created_at", "TIMESTAMP"),
+        ]
+        extra_names = [name for name, _ in optional_columns if name in existing_columns]
+        extra_definitions = "".join(
+            f",\n                    {name} {definition}" for name, definition in optional_columns if name in existing_columns
+        )
+        extra_list = "".join(f", {name}" for name in extra_names)
         connection = engine.raw_connection()
         try:
             connection.execute("PRAGMA foreign_keys=OFF")
             connection.execute(
-                """
+                f"""
                 CREATE TABLE users_optional_email (
                     id INTEGER NOT NULL PRIMARY KEY,
                     name VARCHAR(120) NOT NULL,
@@ -36,15 +47,15 @@ def _make_user_email_nullable():
                     email_verified BOOLEAN NOT NULL,
                     status VARCHAR(30) NOT NULL,
                     is_verified BOOLEAN NOT NULL,
-                    role VARCHAR(30) NOT NULL
+                    role VARCHAR(30) NOT NULL{extra_definitions}
                 )
                 """
             )
             connection.execute(
-                """
+                f"""
                 INSERT INTO users_optional_email
-                    (id, name, email, password_hash, phone, phone_verified, email_verified, status, is_verified, role)
-                SELECT id, name, email, password_hash, phone, phone_verified, email_verified, status, is_verified, role
+                    (id, name, email, password_hash, phone, phone_verified, email_verified, status, is_verified, role{extra_list})
+                SELECT id, name, email, password_hash, phone, phone_verified, email_verified, status, is_verified, role{extra_list}
                 FROM users
                 """
             )
@@ -77,6 +88,7 @@ def initialize_database():
             "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
             "profile_photo_path": "VARCHAR(500)",
             "profile_photo_updated_at": "TIMESTAMP",
+            "created_at": "TIMESTAMP",
         },
         "commuter_profiles": {
             "company": "VARCHAR(160)",
@@ -105,6 +117,11 @@ def initialize_database():
         "rides": {
             "price_type": "VARCHAR(10) NOT NULL DEFAULT 'free'",
             "price_per_seat": "INTEGER",
+            "created_at": "TIMESTAMP",
+        },
+        "bookings": {
+            "cancelled_at": "TIMESTAMP",
+            "cancelled_by_id": "INTEGER",
         },
     }
     with engine.begin() as connection:

@@ -14,6 +14,12 @@ CommuteCircle is a Delhi NCR workplace ride-sharing application built with React
 - Admin dashboard with verification/licence analytics, searchable review queues, a searchable user directory, audit activity, and confirmation dialogs before decisions
 - One-off and recurring rides, seat reservation, and approximate pickup privacy until a booking is accepted
 - Modern UI: hero quick-search, ride filters/sorting, multi-step offer form, tabbed dashboard and profile, loading skeletons, empty states, and accessible confirmation dialogs
+- Interactive ride map with approximate Delhi NCR positions (drawn locally, no external map tiles or tracking) and filters for route, date, time range, fare type, maximum price, seats, and vehicle type
+- Saved searches and favourite routes for signed-in users
+- Ratings and reviews after a ride has departed, with average rating shown on ride cards and the profile
+- Booking history tab, cancellation policy, and a late-cancellation flag recorded on the booking and audit log
+- Emergency/SOS panel in ride chats and accepted bookings: helpline buttons, safety guidance, optional location, and a safety alert record that notifies the ride partner
+- Admin analytics: new users, rides, completed rides, bookings by status, frequent routes, reviews with average rating, and recent safety alerts
 - Suggested pickup and destination locations across Delhi, Noida, Greater Noida, Gurugram, Faridabad, Ghaziabad, and nearby NCR towns
 
 ## Local development
@@ -31,6 +37,7 @@ The app is available at `http://localhost:5173`. Development OTPs are shown in t
 
 - Passwords are stored with Argon2id. Existing PBKDF2 hashes still verify and are upgraded to Argon2id on the next successful sign-in.
 - Sign-in is rate limited per identifier and IP. After `LOGIN_MAX_ATTEMPTS` failures the identifier is locked for `LOGIN_LOCKOUT_SECONDS`.
+- All `/api` routes have a per-IP sliding-window rate limit: `API_RATE_LIMIT_PER_MINUTE` (default 300) for general routes and `AUTH_RATE_LIMIT_PER_MINUTE` (default 60) for `/api/auth/*`. `/api/health` is exempt. These counters are in process memory, so multi-worker or multi-host deployments should also limit at the edge proxy.
 - Every token has a server-side session record (`jti`). Logout revokes that session, expired sessions are rejected, and token lifetime follows `SESSION_MAX_AGE_HOURS`.
 - Cookie-authenticated unsafe requests must send an allowed `Origin` or `Referer`, or the `X-Requested-With: XMLHttpRequest` header that the frontend adds. Cross-origin requests are rejected.
 - Uploads check declared type, size, and file signatures (PDF end marker, JPEG end marker, PNG header). Files are stored with random names in a private directory, served only to the owner or an administrator, and returned with `no-store` and sandbox headers.
@@ -49,7 +56,7 @@ python -m alembic stamp head        # existing database created by the app
 python -m alembic revision --autogenerate -m "describe change"
 ```
 
-The baseline revision creates all tables, indexes, and partial unique constraints. Indexes cover ride search (`status`, `departure_time`), driver schedules, booking status, chat history, notifications, verification queues, and audit logs.
+The baseline revision creates all tables, indexes, and partial unique constraints. Indexes cover ride search (`status`, `departure_time`), driver schedules, booking status, chat history, notifications, verification queues, and audit logs. Revision `0002` adds ride reviews, saved searches, favourite routes, emergency events, and the cancellation columns on bookings. Existing development databases get the same additions from the startup schema check.
 
 ## Production and staging configuration
 
@@ -62,7 +69,7 @@ Set `APP_ENV=production` (or `staging`) and provide:
 - `ADMIN_BOOTSTRAP_EMAIL` and a unique password of at least 16 characters for the first administrator; remove the bootstrap password from the deployment environment after initial setup
 - A real SMS OTP provider before enabling public phone signup; in-app OTP is intentionally unavailable outside development/test
 - SMTP settings only if optional email verification is enabled
-- Optional tuning: `LOGIN_MAX_ATTEMPTS` (default 5), `LOGIN_LOCKOUT_SECONDS` (default 900), `SESSION_MAX_AGE_HOURS` (default 12), `LOG_LEVEL` (default `INFO`), `WEB_PORT` (Compose frontend port, default 8080)
+- Optional tuning: `LOGIN_MAX_ATTEMPTS` (default 5), `LOGIN_LOCKOUT_SECONDS` (default 900), `SESSION_MAX_AGE_HOURS` (default 12), `LOG_LEVEL` (default `INFO`), `WEB_PORT` (Compose frontend port, default 8080), `API_RATE_LIMIT_PER_MINUTE` (default 300), `AUTH_RATE_LIMIT_PER_MINUTE` (default 60), `CANCEL_FREE_WINDOW_MINUTES` (default 60)
 
 For Compose, copy `.env.example` to `.env`, replace all example values, and use a URL-safe random `POSTGRES_PASSWORD`. `docker compose up --build` starts three services: `db` (PostgreSQL, not published to the host), `api` (FastAPI, runs as a non-root user, waits for database health), and `web` (Nginx serving the built frontend on `WEB_PORT`, default 8080, and forwarding `/api/` to the API). Uploaded licences are stored in a private named volume. Compose is a deployment starting point, not a substitute for an HTTPS reverse proxy, TLS certificates, centralized logs, database backups, edge rate limiting, and operational monitoring. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for deployment, backup, restore, and monitoring steps.
 
@@ -81,7 +88,7 @@ npm run build
 
 GitHub Actions runs the same checks on every push and pull request (`.github/workflows/ci.yml`).
 
-The backend tests cover OTP signup/login, password hashing and legacy hash upgrade, login lockout, session logout revocation, CSRF checks, upload signature validation, seat overbooking and concurrent seat updates, chat and phone sharing, admin decisions, audit logs, admin search, and pagination for rides, chat, notifications, and the dashboard. The frontend tests cover the accessible confirmation dialog and chat date helpers.
+The backend tests cover OTP signup/login, password hashing and legacy hash upgrade, login lockout, session logout revocation, CSRF checks, upload signature validation, seat overbooking and concurrent seat updates, chat and phone sharing, admin decisions, audit logs, admin search, pagination for rides, chat, notifications and the dashboard, ride search filters, reviews and rating totals, saved searches and favourite routes, SOS alerts and admin analytics, the cancellation policy and late flag, and API rate limiting. The frontend tests cover the accessible confirmation dialog, chat date helpers, map coordinates, the interactive ride map, and the safety dialog.
 
 ## Photo credits
 

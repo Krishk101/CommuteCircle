@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { RideMap } from "./components/RideMap";
+import { SosDialog } from "./components/SosDialog";
+import { api } from "./lib/api";
 import { dayKey, formatChatDay } from "./lib/format";
 
 type Page = "home" | "find" | "offer" | "dashboard" | "profile" | "admin";
@@ -30,7 +33,19 @@ type Ride = {
   status: string;
   price_type?: string | null;
   price_per_seat?: number | null;
+  driver_rating?: number | null;
+  driver_review_count?: number;
 };
+type SavedSearch = {
+  id: number;
+  origin: string | null;
+  destination: string | null;
+  departure_time: string | null;
+  max_price: number | null;
+  min_seats: number | null;
+};
+type FavouriteRoute = { id: number; origin: string; destination: string };
+type CancellationPolicy = { free_cancellation_minutes: number; summary: string; rules: string[] };
 type Vehicle = {
   make?: string | null;
   model: string;
@@ -201,7 +216,7 @@ const popularRoutes: SearchPreset[] = [
   { origin: "Faridabad Sector 15", destination: "Saket" },
 ];
 
-type IconName = "car" | "scooter" | "shield" | "route" | "arrow" | "pin" | "menu" | "close" | "check" | "clock" | "users" | "refresh" | "mail" | "arrowLeft" | "camera" | "building" | "chart" | "alert" | "bell" | "phone" | "send" | "logout" | "chevron" | "message";
+type IconName = "car" | "scooter" | "shield" | "route" | "arrow" | "pin" | "menu" | "close" | "check" | "clock" | "users" | "refresh" | "mail" | "arrowLeft" | "camera" | "building" | "chart" | "alert" | "bell" | "phone" | "send" | "logout" | "chevron" | "message" | "star" | "heart" | "map" | "siren" | "bookmark";
 
 function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: string }) {
   const paths: Record<IconName, ReactNode> = {
@@ -229,42 +244,33 @@ function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: str
     logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5M21 12H9" /></>,
     chevron: <><path d="m6 9 6 6 6-6" /></>,
     message: <><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H7l-4 3V11.5a8.5 8.5 0 0 1 8.5-8.5h1A8.5 8.5 0 0 1 21 11.5Z" /><path d="M8 10.5h8M8 14.5h5" /></>,
+    star: <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3Z" />,
+    heart: <path d="M20.8 5.6a5 5 0 0 0-7.1 0L12 7.3l-1.7-1.7a5 5 0 0 0-7.1 7.1L12 21l8.8-8.3a5 5 0 0 0 0-7.1Z" />,
+    map: <><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2V6Z" /><path d="M9 4v14M15 6v14" /></>,
+    siren: <><path d="M6 18v-5a6 6 0 0 1 12 0v5" /><path d="M4 18h16v3H4zM12 2v2M4.9 5.9l1.4 1.4M19.1 5.9l-1.4 1.4" /></>,
+    bookmark: <path d="M6 3h12v18l-6-4-6 4V3Z" />,
   };
   return <svg aria-hidden="true" focusable="false" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 
-async function api(path: string, options: RequestInit = {}) {
-  const isFormData = options.body instanceof FormData;
-  let response: Response;
-  try {
-    response = await fetch(`/api${path}`, {
-      ...options,
-      credentials: "same-origin",
-      headers: {
-        "X-Requested-With": "XMLHttpRequest",
-        ...(!isFormData ? { "Content-Type": "application/json" } : {}),
-        ...options.headers,
-      },
-    });
-  } catch (error) {
-    throw new Error("Cannot reach the CommuteCircle server. Check your connection and try again.", { cause: error });
-  }
-  const body = await response.json().catch(() => {
-    if (response.ok) throw new Error("The server returned an unreadable response. Please try again.");
-    return {};
-  });
-  if (!response.ok) {
-    const detail = Array.isArray(body.detail)
-      ? body.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join("; ")
-      : body.detail;
-    const message = typeof detail === "string"
-      ? detail
-      : response.status >= 500
-        ? "The CommuteCircle API is unavailable. Start the backend with `npm run dev:api` and try again."
-        : "We could not complete that request. Check the details and try again.";
-    throw new Error(message);
-  }
-  return body;
+function Stars({ value, count, className = "" }: { value?: number | null; count?: number; className?: string }) {
+  if (!count || value == null) return null;
+  return (
+    <span className={`inline-flex items-center gap-1 text-xs font-bold text-[#8a5a0b] ${className}`} title={`${value.toFixed(1)} out of 5 from ${count} ${count === 1 ? "review" : "reviews"}`}>
+      <Icon name="star" className="h-3.5 w-3.5 text-[#e2a43a] fill-[#f2b33d]" />
+      <span>{value.toFixed(1)}</span>
+      <span className="font-medium text-[#7a8b82]">({count})</span>
+    </span>
+  );
+}
+
+function savedSearchLabel(saved: Pick<SavedSearch, "origin" | "destination" | "departure_time" | "max_price" | "min_seats">) {
+  const parts: string[] = [];
+  if (saved.origin || saved.destination) parts.push(`${saved.origin || "Anywhere"} → ${saved.destination || "Anywhere"}`);
+  if (saved.departure_time) parts.push(`around ${saved.departure_time}`);
+  if (saved.max_price != null) parts.push(saved.max_price === 0 ? "free" : `up to ₹${saved.max_price}`);
+  if (saved.min_seats != null) parts.push(`${saved.min_seats}+ seats`);
+  return parts.join(" · ");
 }
 
 function App() {
@@ -733,7 +739,7 @@ function App() {
 function Home({ navigate }: { navigate: (page: Page, preset?: SearchPreset) => void }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const allPlaces = useMemo(() => locationGroups.flatMap((group) => group.places), []);
+  const allPlaces = useMemo(() => Array.from(new Set(locationGroups.flatMap((group) => group.places))), []);
 
   function searchFromHero(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1065,14 +1071,63 @@ function VehicleFields({ idPrefix, value, onChange, licenseNumberSet }: {
   );
 }
 
+type RideFilters = {
+  origin: string;
+  destination: string;
+  departure_time: string;
+  date: string;
+  time_from: string;
+  time_to: string;
+  max_price: string;
+  min_seats: string;
+  price_type: "all" | "free" | "paid";
+};
+
+const emptyRideFilters = (preset: SearchPreset | null = null): RideFilters => ({
+  origin: preset?.origin ?? "",
+  destination: preset?.destination ?? "",
+  departure_time: "",
+  date: "",
+  time_from: "",
+  time_to: "",
+  max_price: "",
+  min_seats: "",
+  price_type: "all",
+});
+
+function rideFilterParams(filters: RideFilters) {
+  const params = new URLSearchParams();
+  if (filters.origin.trim()) params.set("origin", filters.origin.trim());
+  if (filters.destination.trim()) params.set("destination", filters.destination.trim());
+  if (filters.departure_time) params.set("departure_time", filters.departure_time);
+  if (filters.date) params.set("date", filters.date);
+  if (filters.date && filters.time_from) params.set("time_from", filters.time_from);
+  if (filters.date && filters.time_to) params.set("time_to", filters.time_to);
+  if (filters.max_price) params.set("max_price", filters.max_price);
+  if (filters.min_seats) params.set("min_seats", filters.min_seats);
+  if (filters.price_type !== "all") params.set("price_type", filters.price_type);
+  return params;
+}
+
+function rideTime(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 0 : date.getTime();
+}
+
 function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User | null; setMessage: MessageHandler; navigate: (page: Page) => void; openAuth: (mode: "login" | "register") => void; preset: SearchPreset | null }) {
   const [rides, setRides] = useState<Ride[]>([]);
   const [requestedRideIds, setRequestedRideIds] = useState<number[]>([]);
-  const [filters, setFilters] = useState({ origin: preset?.origin ?? "", destination: preset?.destination ?? "", departure_time: "" });
+  const [filters, setFilters] = useState<RideFilters>(() => emptyRideFilters(preset));
   const [loading, setLoading] = useState(true);
   const [hasSearched, setHasSearched] = useState(false);
   const [sortBy, setSortBy] = useState<"time" | "price" | "seats">("time");
   const [vehicleFilter, setVehicleFilter] = useState<"all" | "car" | "two_wheeler" | "free">("all");
+  const [showMore, setShowMore] = useState(false);
+  const [view, setView] = useState<"list" | "map">("list");
+  const [selectedRideId, setSelectedRideId] = useState<number | null>(null);
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
+  const [favouriteRoutes, setFavouriteRoutes] = useState<FavouriteRoute[]>([]);
+  const [savingFavourite, setSavingFavourite] = useState(false);
   const visibleRides = useMemo(() => {
     const filtered = rides.filter((ride) => {
       if (vehicleFilter === "all") return true;
@@ -1084,19 +1139,20 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
         return (a.price_type === "paid" ? a.price_per_seat ?? 0 : 0) - (b.price_type === "paid" ? b.price_per_seat ?? 0 : 0);
       }
       if (sortBy === "seats") return b.available_seats - a.available_seats;
-      return new Date(a.departure_time).getTime() - new Date(b.departure_time).getTime();
+      return rideTime(a.departure_time) - rideTime(b.departure_time);
     });
   }, [rides, sortBy, vehicleFilter]);
-  const filtersActive = !!(filters.origin || filters.destination || filters.departure_time);
+  const filtersActive = rideFilterParams(filters).size > 0;
+  const routeReady = filters.origin.trim().length >= 2 && filters.destination.trim().length >= 2
+    && filters.origin.trim().toLowerCase() !== filters.destination.trim().toLowerCase();
+  const currentFavourite = favouriteRoutes.find((route) =>
+    route.origin.toLowerCase() === filters.origin.trim().toLowerCase()
+    && route.destination.toLowerCase() === filters.destination.trim().toLowerCase());
+  const selectedMapRide = visibleRides.find((ride) => ride.id === selectedRideId) ?? visibleRides[0];
 
   useEffect(() => {
-    const params = new URLSearchParams();
-    if (preset) {
-      params.set("origin", preset.origin);
-      params.set("destination", preset.destination);
-    }
-    const query = preset ? `?${params}` : "";
-    api(`/rides${query}`)
+    const query = rideFilterParams(emptyRideFilters(preset));
+    api(`/rides${query.size ? `?${query}` : ""}`)
       .then((results) => { setRides(results); setHasSearched(!!preset); })
       .catch((error) => setMessage(error instanceof Error ? error.message : "Could not load rides", "error"))
       .finally(() => setLoading(false));
@@ -1104,13 +1160,23 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setMessage]);
 
-  async function loadAll() {
+  useEffect(() => {
+    let active = true;
+    if (!user) return;
+    api("/saved-searches").then((rows) => { if (active) setSavedSearches(rows); }).catch(() => undefined);
+    api("/favourite-routes").then((rows) => { if (active) setFavouriteRoutes(rows); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [user]);
+
+  async function runSearch(nextFilters: RideFilters) {
+    const params = rideFilterParams(nextFilters);
     setLoading(true);
     try {
-      setRides(await api("/rides"));
+      setRides(await api(`/rides${params.size ? `?${params}` : ""}`));
       setRequestedRideIds([]);
-      setHasSearched(false);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load rides", "error"); }
+      setSelectedRideId(null);
+      setHasSearched(params.size > 0);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Search failed", "error"); }
     finally { setLoading(false); }
   }
 
@@ -1120,15 +1186,91 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
       setMessage("Choose different pickup and destination places.", "error");
       return;
     }
-    const params = new URLSearchParams();
-    Object.entries(filters).forEach(([key, value]) => { if (value) params.set(key, value); });
-    setLoading(true);
+    await runSearch(filters);
+  }
+
+  function applySavedSearch(saved: SavedSearch) {
+    const next = emptyRideFilters();
+    next.origin = saved.origin ?? "";
+    next.destination = saved.destination ?? "";
+    next.max_price = saved.max_price != null ? String(saved.max_price) : "";
+    next.min_seats = saved.min_seats != null ? String(saved.min_seats) : "";
+    if (saved.departure_time) {
+      // Saved clock times apply to the next matching departure: today if still ahead, else tomorrow.
+      const now = new Date();
+      const [hour, minute] = saved.departure_time.split(":").map(Number);
+      const target = new Date(now);
+      target.setHours(hour, minute, 0, 0);
+      if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+      next.date = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+      next.time_from = saved.departure_time;
+      setShowMore(true);
+    }
+    setFilters(next);
+    void runSearch(next);
+  }
+
+  function applyFavourite(route: FavouriteRoute) {
+    const next = { ...emptyRideFilters(), origin: route.origin, destination: route.destination };
+    setFilters(next);
+    void runSearch(next);
+  }
+
+  async function saveSearch() {
+    if (!user) { openAuth("login"); return; }
+    if (!filters.origin.trim() && !filters.destination.trim()) {
+      setMessage("Add a pickup place or a destination to save this search.", "error");
+      return;
+    }
     try {
-      setRides(await api(`/rides?${params}`));
-      setRequestedRideIds([]);
-      setHasSearched(true);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Search failed", "error"); }
-    finally { setLoading(false); }
+      const created = await api("/saved-searches", {
+        method: "POST",
+        body: JSON.stringify({
+          origin: filters.origin.trim() || null,
+          destination: filters.destination.trim() || null,
+          departure_time: filters.date && filters.time_from ? filters.time_from : null,
+          max_price: filters.max_price ? Number(filters.max_price) : null,
+          min_seats: filters.min_seats ? Number(filters.min_seats) : null,
+        }),
+      });
+      setSavedSearches((rows) => [created, ...rows]);
+      setMessage("Search saved. Open it any time from this page.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save this search", "error"); }
+  }
+
+  async function removeSavedSearch(id: number) {
+    try {
+      await api(`/saved-searches/${id}`, { method: "DELETE" });
+      setSavedSearches((rows) => rows.filter((row) => row.id !== id));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not delete this saved search", "error"); }
+  }
+
+  async function toggleFavourite() {
+    if (!user) { openAuth("login"); return; }
+    if (!routeReady) return;
+    setSavingFavourite(true);
+    try {
+      if (currentFavourite) {
+        await api(`/favourite-routes/${currentFavourite.id}`, { method: "DELETE" });
+        setFavouriteRoutes((rows) => rows.filter((row) => row.id !== currentFavourite.id));
+        setMessage("Route removed from favourites.");
+      } else {
+        const created = await api("/favourite-routes", {
+          method: "POST",
+          body: JSON.stringify({ origin: filters.origin.trim(), destination: filters.destination.trim() }),
+        });
+        setFavouriteRoutes((rows) => [created, ...rows]);
+        setMessage("Route saved to favourites.");
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not update favourites", "error"); }
+    finally { setSavingFavourite(false); }
+  }
+
+  async function removeFavourite(id: number) {
+    try {
+      await api(`/favourite-routes/${id}`, { method: "DELETE" });
+      setFavouriteRoutes((rows) => rows.filter((row) => row.id !== id));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not remove this favourite route", "error"); }
   }
 
   async function book(id: number) {
@@ -1146,10 +1288,13 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
   }
 
   function clearFilters() {
-    setFilters({ origin: "", destination: "", departure_time: "" });
+    const next = emptyRideFilters();
+    setFilters(next);
     setVehicleFilter("all");
     setSortBy("time");
-    void loadAll();
+    setShowMore(false);
+    setSelectedRideId(null);
+    void runSearch(next);
   }
 
   return (
@@ -1170,9 +1315,74 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
         </div>
       </form>
 
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <button type="button" onClick={() => setShowMore((value) => !value)} aria-expanded={showMore} aria-controls="more-ride-filters" className="btn btn-outline btn-sm">
+          <Icon name="map" className="h-4 w-4" />{showMore ? "Hide extra filters" : "More filters: date, time, price, seats"}
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void saveSearch()} disabled={loading || (!filters.origin.trim() && !filters.destination.trim())} className="btn btn-outline btn-sm"><Icon name="bookmark" className="h-4 w-4" />Save this search</button>
+          <button type="button" onClick={() => void toggleFavourite()} disabled={!routeReady || savingFavourite} aria-pressed={!!currentFavourite} className={`btn btn-sm ${currentFavourite ? "btn-soft" : "btn-outline"}`}><Icon name="heart" className="h-4 w-4" />{currentFavourite ? "Route in favourites" : "Save route"}</button>
+        </div>
+      </div>
+      {!user && <p className="mt-2 text-xs text-[#7a8b82]">Sign in to save searches and favourite routes.</p>}
+
+      {showMore && <fieldset id="more-ride-filters" className="card mt-3 grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
+        <legend className="sr-only">Extra ride filters</legend>
+        <label className="text-sm font-semibold text-[#31443a]">Date
+          <input type="date" min={todayLocal()} value={filters.date} onChange={(event) => {
+            const date = event.target.value;
+            setFilters((current) => ({ ...current, date, ...(date ? {} : { time_from: "", time_to: "" }) }));
+          }} className="input mt-2" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">From time
+          <input type="time" value={filters.time_from} disabled={!filters.date} onChange={(event) => setFilters((current) => ({ ...current, time_from: event.target.value }))} className="input mt-2 disabled:bg-[#f1f4f2]" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">To time
+          <input type="time" value={filters.time_to} disabled={!filters.date} onChange={(event) => setFilters((current) => ({ ...current, time_to: event.target.value }))} className="input mt-2 disabled:bg-[#f1f4f2]" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">Fare
+          <select value={filters.price_type} onChange={(event) => setFilters((current) => ({ ...current, price_type: event.target.value as RideFilters["price_type"] }))} className="input mt-2">
+            <option value="all">Free and paid</option>
+            <option value="free">Free rides only</option>
+            <option value="paid">Paid rides only</option>
+          </select>
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">Max price per seat (₹)
+          <input type="number" inputMode="numeric" min={0} max={5000} step={1} placeholder="Any price" value={filters.max_price} onChange={(event) => setFilters((current) => ({ ...current, max_price: event.target.value.replace(/[^0-9]/g, "").slice(0, 4) }))} className="input mt-2" />
+        </label>
+        <label className="text-sm font-semibold text-[#31443a]">Minimum free seats
+          <select value={filters.min_seats} onChange={(event) => setFilters((current) => ({ ...current, min_seats: event.target.value }))} className="input mt-2">
+            <option value="">Any number of seats</option>
+            {[1, 2, 3, 4].map((count) => <option key={count} value={count}>{count}+ {count === 1 ? "seat" : "seats"}</option>)}
+          </select>
+        </label>
+        <p className="text-xs leading-5 text-[#7a8b82] sm:col-span-2 lg:col-span-3">Time filters need a date. “Departure time” above finds rides within 30 minutes of that exact time.</p>
+      </fieldset>}
+
+      {user && (savedSearches.length > 0 || favouriteRoutes.length > 0) && <section className="mt-4 flex flex-col gap-2.5" aria-label="Saved searches and favourite routes">
+        {favouriteRoutes.length > 0 && <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.12em] text-[#70837a]"><Icon name="heart" className="h-3.5 w-3.5" />Favourite routes</span>
+          {favouriteRoutes.map((route) => <span key={route.id} className="fav-chip">
+            <button type="button" onClick={() => applyFavourite(route)} className="font-semibold hover:underline">{route.origin} → {route.destination}</button>
+            <button type="button" aria-label={`Remove favourite route ${route.origin} to ${route.destination}`} onClick={() => void removeFavourite(route.id)} className="px-1 text-[#7a8b82] hover:text-rose-700">×</button>
+          </span>)}
+        </div>}
+        {savedSearches.length > 0 && <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.12em] text-[#70837a]"><Icon name="bookmark" className="h-3.5 w-3.5" />Saved searches</span>
+          {savedSearches.map((saved) => <span key={saved.id} className="fav-chip">
+            <button type="button" onClick={() => applySavedSearch(saved)} className="font-semibold hover:underline" aria-label={`Apply saved search ${savedSearchLabel(saved)}`}>{savedSearchLabel(saved)}</button>
+            <button type="button" aria-label={`Delete saved search ${savedSearchLabel(saved)}`} onClick={() => void removeSavedSearch(saved.id)} className="px-1 text-[#7a8b82] hover:text-rose-700">×</button>
+          </span>)}
+        </div>}
+      </section>}
+
       {!loading && rides.length > 0 && <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm font-semibold text-[#5d7067]" role="status">{visibleRides.length} of {rides.length} {rides.length === 1 ? "ride" : "rides"} shown{hasSearched ? " for your route" : ""}</p>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="segmented" role="group" aria-label="Results view">
+            <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")} className={`segmented-item ${view === "list" ? "segmented-item-active" : ""}`}>List</button>
+            <button type="button" aria-pressed={view === "map"} onClick={() => setView("map")} className={`segmented-item inline-flex items-center gap-1.5 ${view === "map" ? "segmented-item-active" : ""}`}><Icon name="map" className="h-4 w-4" />Map</button>
+          </div>
           <div className="segmented" role="group" aria-label="Filter by ride type">
             {([["all", "All"], ["car", "Car"], ["two_wheeler", "Two-wheeler"], ["free", "Free"]] as const).map(([value, label]) => (
               <button key={value} type="button" aria-pressed={vehicleFilter === value} onClick={() => setVehicleFilter(value)} className={`segmented-item ${vehicleFilter === value ? "segmented-item-active" : ""}`}>{label}</button>
@@ -1188,37 +1398,40 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
         </div>
       </div>}
 
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
-        {loading && [1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true">
-          <div className="skeleton h-5 w-2/3" />
-          <div className="skeleton mt-3 h-4 w-1/3" />
-          <div className="skeleton mt-6 h-4 w-1/2" />
-          <div className="skeleton mt-4 h-10 w-40 rounded-xl" />
-        </div>)}
-        {!loading && visibleRides.map((ride) => <article key={ride.id} className="card ride-card flex flex-col p-5 sm:p-6">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-lg font-extrabold leading-snug">{ride.origin} <span className="text-[#16845c]">→</span> {ride.destination}</p>
-              <div className="mt-2 flex items-center gap-2">
-                <span className="avatar h-8 w-8 text-xs" aria-hidden="true">{ride.driver_name.trim().charAt(0).toUpperCase()}</span>
-                <span className="text-sm text-[#65766d]">With <strong className="font-bold text-[#31443a]">{ride.driver_name}</strong></span>
-              </div>
-            </div>
-            <span className="badge badge-green shrink-0"><Icon name={ride.vehicle_type === "two_wheeler" ? "scooter" : "car"} className="h-4 w-4" />{ride.vehicle_type === "two_wheeler" ? "Two-wheeler" : ride.vehicle_type === "four_wheeler" ? "Car" : "Ride"}</span>
-          </div>
-          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#31443a]">
-            <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="clock" className="h-4 w-4 text-[#16845c]" />{formatDeparture(ride.departure_time)}</span>
-            <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="users" className="h-4 w-4 text-[#16845c]" />{ride.available_seats} {ride.available_seats === 1 ? "seat" : "seats"} left</span>
-          </div>
-          <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
-          <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
-            <p className="rounded-full bg-[#e8f4eb] px-3 py-1.5 text-sm font-extrabold text-[#126b4b]">{priceLabel(ride)}</p>
-            <button disabled={requestedRideIds.includes(ride.id)} onClick={() => book(ride.id)} className={`btn ${requestedRideIds.includes(ride.id) ? "btn-soft" : "btn-primary"}`}>
-              {requestedRideIds.includes(ride.id) ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
-            </button>
-          </div>
-        </article>)}
-        {!loading && !visibleRides.length && <div className="empty-state md:col-span-2">
+      <div className="mt-4">
+        {loading && <div className="grid gap-4 md:grid-cols-2">
+          {[1, 2, 3, 4].map((item) => <div key={item} className="card p-6" aria-hidden="true">
+            <div className="skeleton h-5 w-2/3" />
+            <div className="skeleton mt-3 h-4 w-1/3" />
+            <div className="skeleton mt-6 h-4 w-1/2" />
+            <div className="skeleton mt-4 h-10 w-40 rounded-xl" />
+          </div>)}
+          <p className="sr-only" role="status">Loading rides...</p>
+        </div>}
+
+        {!loading && visibleRides.length > 0 && view === "map" && <div>
+          {selectedMapRide && <div className="card overflow-hidden p-3 sm:p-4">
+            <RideMap
+              rides={visibleRides.map((ride) => ({
+                id: ride.id,
+                origin: ride.origin,
+                destination: ride.destination,
+                label: `${ride.origin} → ${ride.destination} with ${ride.driver_name}`,
+              }))}
+              selectedId={selectedMapRide.id}
+              onSelect={setSelectedRideId}
+            />
+          </div>}
+          {selectedMapRide && <div className="mt-4" aria-live="polite">
+            <RideCard ride={selectedMapRide} user={user} requested={requestedRideIds.includes(selectedMapRide.id)} onBook={book} />
+          </div>}
+        </div>}
+
+        {!loading && visibleRides.length > 0 && view === "list" && <div className="grid gap-4 md:grid-cols-2">
+          {visibleRides.map((ride) => <RideCard key={ride.id} ride={ride} user={user} requested={requestedRideIds.includes(ride.id)} onBook={book} />)}
+        </div>}
+
+        {!loading && !visibleRides.length && <div className="empty-state">
           <span className="empty-state-icon"><Icon name="route" className="h-6 w-6" /></span>
           <p className="font-bold text-[#31443a]">{rides.length ? "No rides match these filters." : "No rides found for those places yet."}</p>
           <p className="mt-1 text-sm text-[#64766c]">{rides.length ? "Change the ride type or sort, or clear the filters to see all results." : "Try a nearby sector, a different departure time, or show all rides."}</p>
@@ -1226,6 +1439,35 @@ function FindRide({ user, setMessage, navigate, openAuth, preset }: { user: User
         </div>}
       </div>
     </main>
+  );
+}
+
+function RideCard({ ride, user, requested, onBook }: { ride: Ride; user: User | null; requested: boolean; onBook: (id: number) => void }) {
+  return (
+    <article className="card ride-card flex flex-col p-5 sm:p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-lg font-extrabold leading-snug">{ride.origin} <span className="text-[#16845c]">→</span> {ride.destination}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <span className="avatar h-8 w-8 text-xs" aria-hidden="true">{ride.driver_name.trim().charAt(0).toUpperCase()}</span>
+            <span className="text-sm text-[#65766d]">With <strong className="font-bold text-[#31443a]">{ride.driver_name}</strong></span>
+            <Stars value={ride.driver_rating} count={ride.driver_review_count} />
+          </div>
+        </div>
+        <span className="badge badge-green shrink-0"><Icon name={ride.vehicle_type === "two_wheeler" ? "scooter" : "car"} className="h-4 w-4" />{ride.vehicle_type === "two_wheeler" ? "Two-wheeler" : ride.vehicle_type === "four_wheeler" ? "Car" : "Ride"}</span>
+      </div>
+      <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#31443a]">
+        <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="clock" className="h-4 w-4 text-[#16845c]" />{formatDeparture(ride.departure_time)}</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="users" className="h-4 w-4 text-[#16845c]" />{ride.available_seats} {ride.available_seats === 1 ? "seat" : "seats"} left</span>
+      </div>
+      <p className="mt-3 inline-flex items-start gap-1.5 text-sm text-[#65766d]"><Icon name="pin" className="mt-0.5 h-4 w-4 shrink-0" />{ride.pickup_location}</p>
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
+        <p className="rounded-full bg-[#e8f4eb] px-3 py-1.5 text-sm font-extrabold text-[#126b4b]">{priceLabel(ride)}</p>
+        <button disabled={requested} onClick={() => onBook(ride.id)} className={`btn ${requested ? "btn-soft" : "btn-primary"}`}>
+          {requested ? <><Icon name="check" className="h-4 w-4" />Request sent</> : !user ? "Sign in to request" : !user.is_verified ? "Verify workplace first" : "Request booking"}
+        </button>
+      </div>
+    </article>
   );
 }
 
@@ -1529,8 +1771,9 @@ function OfferRide({ user, setMessage, navigate }: { user: User | null; setMessa
 
 type DashboardData = {
   offered_rides: Ride[];
-  bookings: { id: number; status: string; driver_phone?: string | null; ride: Ride }[];
-  incoming_bookings: { id: number; status: string; passenger_name: string; passenger_phone?: string | null; ride: Ride }[];
+  bookings: { id: number; status: string; driver_phone?: string | null; ride: Ride; reviewed?: boolean }[];
+  incoming_bookings: { id: number; status: string; passenger_id?: number; passenger_name: string; passenger_phone?: string | null; ride: Ride; reviewed?: boolean }[];
+  reviewed_booking_ids?: number[];
 };
 type ChatMessage = { id: number; sender_id: number; body: string; created_at: string; mine: boolean };
 type ChatThread = {
@@ -1650,7 +1893,7 @@ function NotificationBell({ navigate }: { navigate: (page: Page) => void }) {
   );
 }
 
-function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => void }) {
+function ChatPanel({ bookingId, onClose, onSos }: { bookingId: number; onClose: () => void; onSos?: () => void }) {
   const [thread, setThread] = useState<ChatThread | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -1743,6 +1986,7 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
               {thread && <p className="mt-1 text-xs text-[#d4e0d8]">{thread.ride.origin} → {thread.ride.destination}</p>}
               {thread && <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#cfe0d5]"><span className="inline-flex items-center gap-1"><Icon name="clock" className="h-3.5 w-3.5" />{formatDeparture(thread.ride.departure_time)}</span><span className="font-bold text-[#a6e5bb]">{priceLabel(thread.ride)}</span></p>}
             </div>
+            {onSos && <button type="button" aria-label="Open emergency safety options" onClick={onSos} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-rose-300/50 bg-rose-500/25 px-3 text-xs font-bold text-rose-50 transition hover:bg-rose-500/40"><Icon name="siren" className="h-4 w-4" />SOS</button>}
             <button type="button" aria-label="Close chat" onClick={onClose} className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20"><Icon name="close" className="h-4 w-4" /></button>
           </div>
         </div>
@@ -1788,13 +2032,79 @@ function ChatPanel({ bookingId, onClose }: { bookingId: number; onClose: () => v
   );
 }
 
+function ReviewDialog({ bookingId, name, role, onClose, onReviewed }: { bookingId: number; name: string; role: "driver" | "passenger"; onClose: () => void; onReviewed: () => Promise<void> }) {
+  const [rating, setRating] = useState(0);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape" && !busy) onClose(); };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => { document.body.style.overflow = previousOverflow; window.removeEventListener("keydown", closeOnEscape); };
+  }, [busy, onClose]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!rating) { setError("Choose a rating from 1 to 5 stars."); return; }
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/bookings/${bookingId}/review`, { method: "POST", body: JSON.stringify({ rating, comment: comment.trim() || null }) });
+      await onReviewed();
+    } catch (errorObject) {
+      setError(errorObject instanceof Error ? errorObject.message : "Could not post your review. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[70] grid items-start justify-center overflow-y-auto bg-slate-950/60 px-4 py-4 backdrop-blur-sm sm:place-items-center sm:py-8" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+      <form role="dialog" aria-modal="true" aria-labelledby="review-dialog-title" onSubmit={submit} className="my-auto w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl sm:p-7">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-700">Review</p>
+            <h2 id="review-dialog-title" className="mt-1 text-xl font-extrabold">{role === "driver" ? `How was your ride with ${name}?` : `How was ${name} as a passenger?`}</h2>
+          </div>
+          <button type="button" aria-label="Close review dialog" onClick={onClose} disabled={busy} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-800"><Icon name="close" className="h-4 w-4" /></button>
+        </div>
+        <fieldset className="mt-5">
+          <legend className="text-sm font-semibold text-[#31443a]">Your rating</legend>
+          <div className="mt-2 flex items-center gap-1.5">
+            {[1, 2, 3, 4, 5].map((value) => (
+              <button key={value} type="button" aria-label={`${value} ${value === 1 ? "star" : "stars"}`} aria-pressed={rating >= value} onClick={() => setRating(value)} className={`grid h-11 w-11 place-items-center rounded-xl border transition ${rating >= value ? "border-[#f2b33d] bg-amber-50 text-[#c98a16]" : "border-[#e2e9e3] text-[#a8b5ad] hover:border-[#f2b33d]"}`}>
+                <Icon name="star" className={`h-6 w-6 ${rating >= value ? "fill-[#f2b33d]" : ""}`} />
+              </button>
+            ))}
+            <span className="ml-2 text-sm font-bold text-[#5d7067]" aria-live="polite">{rating ? `${rating}/5` : ""}</span>
+          </div>
+        </fieldset>
+        <label className="mt-4 block text-sm font-semibold text-[#31443a]">Comment <span className="font-normal text-slate-500">(optional)</span>
+          <textarea value={comment} onChange={(event) => setComment(event.target.value)} maxLength={500} rows={3} placeholder={role === "driver" ? "Was the ride safe and on time?" : "Was the passenger on time and respectful?"} className="input mt-2 resize-none" />
+        </label>
+        {error && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
+        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button type="button" onClick={onClose} disabled={busy} className="btn btn-outline">Cancel</button>
+          <button disabled={busy || !rating} className="btn btn-primary">{busy ? "Posting..." : "Post review"}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navigate: (page: Page) => void }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [chatBookingId, setChatBookingId] = useState<number | null>(null);
-  const [tab, setTab] = useState<"all" | "offered" | "bookings" | "incoming">("all");
+  const [sosBookingId, setSosBookingId] = useState<number | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<{ bookingId: number; name: string; role: "driver" | "passenger" } | null>(null);
+  const [tab, setTab] = useState<"all" | "offered" | "bookings" | "incoming" | "history">("all");
   const [confirm, setConfirm] = useState<{ key: string; path: string; success: string; title: string; message: string } | null>(null);
+  const [policy, setPolicy] = useState<CancellationPolicy | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -1813,6 +2123,12 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
       .finally(() => setLoading(false));
   }, [setMessage]);
 
+  useEffect(() => {
+    let active = true;
+    api("/cancellation-policy").then((result) => { if (active) setPolicy(result); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
   async function action(key: string, path: string, success: string) {
     setBusy(key);
     try {
@@ -1827,14 +2143,21 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
     }
   }
 
+  const [now] = useState(() => Date.now());
+  const hasDeparted = (ride: Ride) => new Date(ride.departure_time).getTime() < now;
+  const canReview = (status: string, ride: Ride, reviewed?: boolean) => status === "accepted" && !reviewed && hasDeparted(ride);
+  const historyBookings = data ? data.bookings.filter((booking) =>
+    ["cancelled", "rejected"].includes(booking.status) || (booking.status === "accepted" && hasDeparted(booking.ride))) : [];
+  const historyOffered = data ? data.offered_rides.filter((ride) => ride.status === "cancelled" || hasDeparted(ride)) : [];
   const activeBookings = data ? data.bookings.filter((booking) => ["requested", "accepted"].includes(booking.status)).length : 0;
   const pendingIncoming = data ? data.incoming_bookings.filter((booking) => booking.status === "requested").length : 0;
-  const upcomingOffered = data ? data.offered_rides.filter((ride) => ride.status === "scheduled").length : 0;
+  const upcomingOffered = data ? data.offered_rides.filter((ride) => ride.status === "scheduled" && !hasDeparted(ride)).length : 0;
   const dashboardTabs = data ? [
     { id: "all" as const, label: "All activity", count: data.offered_rides.length + data.bookings.length + data.incoming_bookings.length },
     { id: "offered" as const, label: "Offered rides", count: data.offered_rides.length },
     { id: "bookings" as const, label: "My bookings", count: data.bookings.length },
     { id: "incoming" as const, label: "Requests to review", count: data.incoming_bookings.length },
+    { id: "history" as const, label: "History", count: historyBookings.length + historyOffered.length },
   ] : [];
 
   return (
@@ -1904,11 +2227,14 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
             <p className="mt-1 text-sm text-[#65766c]">With {booking.ride.driver_name} · <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
             {booking.status === "accepted" && booking.driver_phone && <a href={`tel:${booking.driver_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call driver · {booking.driver_phone}</a>}
+            {canReview(booking.status, booking.ride, booking.reviewed) && <button type="button" onClick={() => setReviewTarget({ bookingId: booking.id, name: booking.ride.driver_name, role: "driver" })} className="btn btn-outline btn-sm mt-2"><Icon name="star" className="h-4 w-4" />Rate your driver</button>}
+            {booking.status === "accepted" && booking.reviewed && <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#16845c]"><Icon name="check" className="h-3.5 w-3.5" />You reviewed this ride</p>}
             {["requested", "accepted"].includes(booking.status) && <div className="mt-3 flex flex-wrap gap-2">
               <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with driver"}</button>
+              {booking.status === "accepted" && <button type="button" onClick={() => setSosBookingId(booking.id)} className="btn btn-sm border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"><Icon name="siren" className="h-4 w-4" />SOS</button>}
               <button disabled={busy === `booking-${booking.id}`} onClick={() => setConfirm({ key: `booking-${booking.id}`, path: `/bookings/${booking.id}/cancel`, success: "Booking cancelled", title: "Cancel this booking?", message: "The driver will be notified. You can request another ride any time." })} className="btn btn-danger btn-sm">{busy === `booking-${booking.id}` ? "Cancelling..." : "Cancel booking"}</button>
             </div>}
-            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} />}
+            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} onSos={() => setSosBookingId(booking.id)} />}
           </article>)}
             {!data.bookings.length && <div className="empty-state">
               <span className="empty-state-icon"><Icon name="route" className="h-6 w-6" /></span>
@@ -1933,21 +2259,64 @@ function Dashboard({ setMessage, navigate }: { setMessage: MessageHandler; navig
             <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
             <p className="mt-1 text-sm text-[#65766c]">Fare: <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
             {booking.status === "accepted" && booking.passenger_phone && <a href={`tel:${booking.passenger_phone}`} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#e8f4eb] px-3 py-1.5 text-xs font-bold text-[#126b4b] transition hover:bg-[#dcefdf]"><Icon name="phone" className="h-3.5 w-3.5" />Call passenger · {booking.passenger_phone}</a>}
+            {canReview(booking.status, booking.ride, booking.reviewed) && <button type="button" onClick={() => setReviewTarget({ bookingId: booking.id, name: booking.passenger_name, role: "passenger" })} className="btn btn-outline btn-sm mt-2"><Icon name="star" className="h-4 w-4" />Rate passenger</button>}
+            {booking.status === "accepted" && booking.reviewed && <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#16845c]"><Icon name="check" className="h-3.5 w-3.5" />You reviewed this passenger</p>}
             {["requested", "accepted"].includes(booking.status) && <div className="mt-4 flex flex-wrap gap-2">
               {booking.status === "requested" && <>
                 <button disabled={busy === `decide-${booking.id}`} onClick={() => setConfirm({ key: `decide-${booking.id}`, path: `/bookings/${booking.id}/decision?accepted=true`, success: "Booking accepted", title: "Accept this booking?", message: `Accept ${booking.passenger_name} for ${booking.ride.origin} → ${booking.ride.destination}? A seat will be reserved and both phone numbers will be shared.` })} className="btn btn-emerald btn-sm">Accept</button>
                 <button disabled={busy === `decide-${booking.id}`} onClick={() => setConfirm({ key: `decide-${booking.id}`, path: `/bookings/${booking.id}/decision?accepted=false`, success: "Booking rejected", title: "Decline this request?", message: `${booking.passenger_name} will be notified that this seat is not available.` })} className="btn btn-outline btn-sm">Reject</button>
               </>}
               <button type="button" onClick={() => setChatBookingId(chatBookingId === booking.id ? null : booking.id)} className={`btn btn-sm ${chatBookingId === booking.id ? "btn-outline" : "btn-soft"}`}><Icon name="mail" className="h-4 w-4" />{chatBookingId === booking.id ? "Close chat" : "Chat with passenger"}</button>
+              {booking.status === "accepted" && <button type="button" onClick={() => setSosBookingId(booking.id)} className="btn btn-sm border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"><Icon name="siren" className="h-4 w-4" />SOS</button>}
             </div>}
-            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} />}
+            {chatBookingId === booking.id && <ChatPanel bookingId={booking.id} onClose={() => setChatBookingId(null)} onSos={() => setSosBookingId(booking.id)} />}
           </article>)}
             {!data.incoming_bookings.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center text-sm text-[#64766c] md:col-span-2">New booking requests for your rides will show here.</p>}
           </div>
         </section>}
+
+        {tab === "history" && <section className="card p-5 sm:p-6 lg:col-span-2">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-extrabold">Booking history</h2>
+            <span className="badge badge-slate">{historyBookings.length + historyOffered.length}</span>
+          </div>
+          <p className="mt-1 text-sm text-[#65766c]">Past rides, cancelled rides, and requests that were declined or cancelled.</p>
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
+            {historyBookings.map((booking) => <article key={`history-booking-${booking.id}`} className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <p className="font-bold leading-snug">{booking.ride.origin} → {booking.ride.destination}</p>
+                <span className={badgeTone(booking.status)}>{pretty(booking.status)}</span>
+              </div>
+              <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(booking.ride.departure_time)}</p>
+              <p className="mt-1 text-sm text-[#65766c]">Seat request with {booking.ride.driver_name} · <span className="font-semibold text-[#126b4b]">{priceLabel(booking.ride)}</span></p>
+            </article>)}
+            {historyOffered.map((ride) => <article key={`history-ride-${ride.id}`} className="rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <p className="font-bold leading-snug">{ride.origin} → {ride.destination}</p>
+                <span className={badgeTone(ride.status)}>{ride.status === "scheduled" && hasDeparted(ride) ? "completed" : pretty(ride.status)}</span>
+              </div>
+              <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-[#65766c]"><Icon name="clock" className="h-4 w-4" />{formatDeparture(ride.departure_time)}</p>
+              <p className="mt-1 text-sm text-[#65766c]">Offered ride · <span className="font-semibold text-[#126b4b]">{priceLabel(ride)}</span></p>
+            </article>)}
+            {!historyBookings.length && !historyOffered.length && <p className="rounded-xl border border-dashed border-[#cddbd1] p-6 text-center text-sm text-[#64766c] md:col-span-2">Your completed rides, cancelled bookings, and declined requests will show here.</p>}
+          </div>
+        </section>}
       </div>}
 
+      {policy && <section className="card mt-6 p-5 sm:p-6" aria-label="Cancellation policy">
+        <div className="flex items-start gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#e8f4eb] text-[#16845c]"><Icon name="shield" className="h-5 w-5" /></span>
+          <div>
+            <h2 className="text-base font-extrabold">Cancellation policy</h2>
+            <p className="mt-1 text-sm text-[#65766c]">{policy.summary}</p>
+          </div>
+        </div>
+        <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm leading-6 text-[#5d7067]">{policy.rules.map((rule) => <li key={rule}>{rule}</li>)}</ul>
+      </section>}
+
       {confirm && <ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.title.startsWith("Accept") ? "Accept booking" : confirm.title.startsWith("Decline") ? "Decline request" : "Yes, cancel"} busy={busy === confirm.key} onCancel={() => { if (!busy) setConfirm(null); }} onConfirm={() => void action(confirm.key, confirm.path, confirm.success)} />}
+      {sosBookingId !== null && <SosDialog bookingId={sosBookingId} onClose={() => setSosBookingId(null)} onAlerted={() => setMessage("Safety alert sent. Your ride partner has been notified. Call 112 if you are in danger.", "info")} />}
+      {reviewTarget && <ReviewDialog bookingId={reviewTarget.bookingId} name={reviewTarget.name} role={reviewTarget.role} onClose={() => setReviewTarget(null)} onReviewed={async () => { setReviewTarget(null); setMessage("Thanks! Your review was posted."); await load(); }} />}
     </main>
   );
 }
@@ -1957,6 +2326,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
     profile: { preferred_time: string | null; phone: string | null; workplace_id: number | null; workplace_name: string | null; company: string | null } | null;
     vehicle: Vehicle | null;
     verification_status: string;
+    rating?: { average: number | null; count: number };
   } | null>(null);
   const [workplaces, setWorkplaces] = useState<{ id: number; name: string }[]>([]);
   const [workplaceName, setWorkplaceName] = useState("");
@@ -2186,6 +2556,7 @@ function Profile({ user, setUser, setMessage }: { user: User | null; setUser: (u
           <div className="mt-2 flex flex-wrap gap-2">
             <span className="badge badge-slate">{pretty(user.role)}</span>
             <span className={badgeTone(verificationStatus)}>{verificationStatus === "approved" ? "Workplace verified" : `Verification ${pretty(verificationStatus)}`}</span>
+            {profile?.rating && profile.rating.count > 0 && <span className="badge inline-flex items-center gap-1 border-[#f1d9a8] bg-amber-50 text-[#8a5a0b]"><Icon name="star" className="h-3.5 w-3.5 fill-[#f2b33d] text-[#e2a43a]" />{profile.rating.average?.toFixed(1)} · {profile.rating.count} {profile.rating.count === 1 ? "review" : "reviews"}</span>}
           </div>
         </div>
       </div>}
@@ -2393,11 +2764,37 @@ type AdminOverview = {
   pending_licenses: AdminLicense[];
   recent_users: { id: number; name: string; role: string; company: string | null; is_verified: boolean; phone: string | null }[];
 };
+type AdminAnalytics = {
+  days: number;
+  totals: {
+    users: number;
+    new_users_7d: number;
+    verified_users: number;
+    drivers: number;
+    rides: number;
+    scheduled_rides: number;
+    completed_rides: number;
+    cancelled_rides: number;
+    bookings: number;
+    accepted_bookings: number;
+    cancelled_bookings: number;
+    pending_bookings: number;
+    reviews: number;
+    average_rating: number | null;
+    sos_events: number;
+    sos_events_7d: number;
+  };
+  daily: { date: string; new_users: number; rides: number; bookings: number }[];
+  booking_status: Record<string, number>;
+  top_routes: { origin: string; destination: string; rides: number; bookings: number }[];
+  recent_sos: { id: number; user_id: number; user_name: string; ride_id: number | null; booking_id: number | null; created_at: string }[];
+};
 type AdminUser = { id: number; name: string; email: string | null; phone: string | null; role: string; company: string | null; is_verified: boolean; status: string };
 type AuditItem = { id: number; actor_id: number | null; action: string; target_type: string | null; target_id: string | null; ip_address: string | null; detail: Record<string, unknown> | null; created_at: string };
 
 function Admin({ setMessage }: { setMessage: MessageHandler }) {
   const [data, setData] = useState<AdminOverview | null>(null);
+  const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [verificationSearch, setVerificationSearch] = useState("");
@@ -2411,6 +2808,7 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
   const reload = useCallback(async () => {
     try {
       setData(await api("/admin/overview"));
+      setAnalytics(await api("/admin/analytics?days=14"));
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"); }
     finally { setLoading(false); }
   }, [setMessage]);
@@ -2433,10 +2831,15 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
   }, [setMessage]);
 
   useEffect(() => {
+    let active = true;
     api("/admin/overview")
-      .then(setData)
+      .then((result) => { if (active) setData(result); })
       .catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Could not load admin dashboard", "error"))
-      .finally(() => setLoading(false));
+      .finally(() => { if (active) setLoading(false); });
+    api("/admin/analytics?days=14")
+      .then((result) => { if (active) setAnalytics(result); })
+      .catch(() => { /* Analytics is secondary; the rest of the dashboard still works. */ });
+    return () => { active = false; };
   }, [setMessage]);
 
   useEffect(() => {
@@ -2521,6 +2924,8 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
   }
 
   const stats = data?.stats;
+  const analyticsMax = analytics ? Math.max(1, ...analytics.daily.map((day) => Math.max(day.new_users, day.rides, day.bookings))) : 1;
+  const analyticsPeak = analytics ? Math.max(0, ...analytics.daily.map((day) => day.new_users + day.rides + day.bookings)) : 0;
   const statCards = stats ? [
     { label: "Pending approvals", value: stats.pending_approvals, hint: "Needs your review", tone: "amber", icon: "alert" as const },
     { label: "Workplace verifications", value: stats.pending_verifications, hint: "Pending requests", tone: "amber", icon: "building" as const },
@@ -2564,6 +2969,89 @@ function Admin({ setMessage }: { setMessage: MessageHandler }) {
             </article>
           ))}
         </section>
+
+        {analytics && <section className="mt-10" id="analytics" aria-label="Platform analytics">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold">Platform analytics</h2>
+              <p className="mt-1 text-sm text-[#64766c]">Sign-ups, rides, bookings, reviews, and safety alerts from the last {analytics.days} days.</p>
+            </div>
+            <div className="flex flex-wrap gap-3 text-[11px] font-bold text-[#5d7067]">
+              <span className="inline-flex items-center gap-1.5"><span className="analytics-swatch bg-[#16845c]" />New users</span>
+              <span className="inline-flex items-center gap-1.5"><span className="analytics-swatch bg-[#4f8fbe]" />Rides</span>
+              <span className="inline-flex items-center gap-1.5"><span className="analytics-swatch bg-[#e2a43a]" />Bookings</span>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: "New users (7 days)", value: analytics.totals.new_users_7d, hint: `${analytics.totals.users} total · ${analytics.totals.verified_users} verified` },
+              { label: "Completed rides", value: analytics.totals.completed_rides, hint: `${analytics.totals.scheduled_rides} scheduled · ${analytics.totals.cancelled_rides} cancelled` },
+              { label: "Bookings", value: analytics.totals.bookings, hint: `${analytics.totals.accepted_bookings} accepted · ${analytics.totals.cancelled_bookings} cancelled` },
+              { label: "Reviews", value: analytics.totals.reviews, hint: analytics.totals.average_rating != null ? `${analytics.totals.average_rating.toFixed(1)} average rating` : "No ratings yet" },
+            ].map((card) => <article key={card.label} className="rounded-2xl border border-[#e2e9e3] bg-white p-4 shadow-sm">
+              <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#5d7067]">{card.label}</p>
+              <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#172b23]">{card.value}</p>
+              <p className="mt-1 text-xs font-semibold text-[#65766c]">{card.hint}</p>
+            </article>)}
+          </div>
+
+          <div className="card mt-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-extrabold">Daily activity</h3>
+              <span className="text-xs font-semibold text-[#7a8b82]">Peak day: {analyticsPeak} {analyticsPeak === 1 ? "activity" : "activities"}</span>
+            </div>
+            <div
+              className="analytics-chart mt-4"
+              role="img"
+              aria-label={`Daily activity for the last ${analytics.days} days. ${analytics.daily.reduce((sum, day) => sum + day.new_users, 0)} new users, ${analytics.daily.reduce((sum, day) => sum + day.rides, 0)} rides, and ${analytics.daily.reduce((sum, day) => sum + day.bookings, 0)} bookings.`}
+            >
+              {analytics.daily.map((day) => (
+                <div key={day.date} className="analytics-day" title={`${day.date}: ${day.new_users} new users, ${day.rides} rides, ${day.bookings} bookings`}>
+                  <div className="analytics-bars">
+                    <span className="analytics-bar bg-[#16845c]" style={{ height: `${day.new_users ? Math.max(6, (day.new_users / analyticsMax) * 100) : 0}%` }} />
+                    <span className="analytics-bar bg-[#4f8fbe]" style={{ height: `${day.rides ? Math.max(6, (day.rides / analyticsMax) * 100) : 0}%` }} />
+                    <span className="analytics-bar bg-[#e2a43a]" style={{ height: `${day.bookings ? Math.max(6, (day.bookings / analyticsMax) * 100) : 0}%` }} />
+                  </div>
+                  <span className="analytics-day-label">{day.date.slice(5).replace("-", "/")}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="card p-5">
+              <h3 className="text-base font-extrabold">Bookings by status</h3>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {Object.entries(analytics.booking_status).length
+                  ? Object.entries(analytics.booking_status).map(([status, total]) => <span key={status} className="inline-flex items-center gap-2 rounded-full border border-[#e2e9e3] bg-[#fbfcfa] px-3 py-1.5 text-xs font-bold text-[#31443a]">{pretty(status)}<span className="rounded-full bg-[#e8f4eb] px-1.5 text-[#126b4b]">{total}</span></span>)
+                  : <p className="text-sm text-[#64766c]">No bookings yet.</p>}
+              </div>
+              <h3 className="mt-5 text-base font-extrabold">Frequent routes</h3>
+              <ul className="mt-3 space-y-2">
+                {analytics.top_routes.map((route) => <li key={`${route.origin}-${route.destination}`} className="flex items-center justify-between gap-3 rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] px-3 py-2 text-sm">
+                  <span className="min-w-0 truncate font-semibold text-[#31443a]">{route.origin} → {route.destination}</span>
+                  <span className="shrink-0 text-xs font-bold text-[#5d7067]">{route.rides} {route.rides === 1 ? "ride" : "rides"} · {route.bookings} {route.bookings === 1 ? "booking" : "bookings"}</span>
+                </li>)}
+                {!analytics.top_routes.length && <li className="text-sm text-[#64766c]">No routes published yet.</li>}
+              </ul>
+            </div>
+            <div className="card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-extrabold">Recent safety alerts</h3>
+                <span className={analytics.totals.sos_events_7d ? "badge badge-red" : "badge badge-green"}>{analytics.totals.sos_events_7d} in 7 days</span>
+              </div>
+              <p className="mt-1 text-xs text-[#7a8b82]">Alerts raised from ride chats. Notes and locations stay in the private safety record.</p>
+              <ul className="mt-3 space-y-2">
+                {analytics.recent_sos.map((alert) => <li key={alert.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2e9e3] bg-[#fbfcfa] px-3 py-2 text-sm">
+                  <span className="font-semibold text-[#31443a]">{alert.user_name}</span>
+                  <span className="text-xs text-[#65766c]">{timeAgo(alert.created_at)} · {alert.booking_id ? `booking ${alert.booking_id}` : alert.ride_id ? `ride ${alert.ride_id}` : "general"}</span>
+                </li>)}
+                {!analytics.recent_sos.length && <li className="text-sm text-[#64766c]">No safety alerts recorded.</li>}
+              </ul>
+            </div>
+          </div>
+        </section>}
 
         <section className="mt-10" id="verifications">
           <div className="flex flex-wrap items-center justify-between gap-3">

@@ -30,3 +30,4 @@ backend/private_uploads/
 *.sln
 *.sw?
 /freebuff-sites-build/
+.venv
